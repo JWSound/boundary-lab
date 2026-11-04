@@ -1374,6 +1374,74 @@ def test_saved_regions_rebind_to_unique_compatible_renamed_meshes() -> None:
     assert {mesh.name for mesh in restored.meshes} == {"Replacement Exterior", "Replacement Interior"}
 
 
+def _two_body_volume_mesh(path: Path) -> Path:
+    """Two tetrahedra sharing face (1, 2, 3): volume groups Chamber and Port, one wall face group on each."""
+    meshio.write(
+        path,
+        meshio.Mesh(
+            points=np.asarray(
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            ),
+            cells=[
+                ("triangle", np.asarray([[0, 2, 1]], dtype=np.int32)),
+                ("triangle", np.asarray([[1, 2, 4]], dtype=np.int32)),
+                ("tetra", np.asarray([[0, 1, 2, 3]], dtype=np.int32)),
+                ("tetra", np.asarray([[1, 2, 3, 4]], dtype=np.int32)),
+            ],
+            cell_data={
+                "gmsh:physical": [np.asarray([tag], dtype=np.int32) for tag in (1, 2, 3, 4)],
+                "gmsh:geometrical": [np.asarray([tag], dtype=np.int32) for tag in (1, 2, 1, 2)],
+            },
+            field_data={
+                "Chamber wall": np.asarray([1, 2], dtype=np.int32),
+                "Port wall": np.asarray([2, 2], dtype=np.int32),
+                "Chamber": np.asarray([3, 3], dtype=np.int32),
+                "Port": np.asarray([4, 3], dtype=np.int32),
+            },
+        ),
+        file_format="gmsh22",
+        binary=False,
+    )
+    return path
+
+
+def test_region_spanning_two_volume_groups_lists_both_bodies_face_groups_and_keeps_both_on_ok(
+    tmp_path: Path,
+) -> None:
+    mesh_entries = (
+        MeshDialogEntry(
+            name="Chamber mesh",
+            source_file=str(_two_body_volume_mesh(tmp_path / "two_bodies.msh")),
+            scale_factor=0.001,
+        ),
+    )
+    (mesh,) = inspect_system_meshes(mesh_entries)
+    assert mesh.volume_groups == ("Chamber", "Port")
+    assert mesh.surface_groups_for_volume("Port") == ("Port wall",)
+    single_body = SystemConfigDialog((mesh,), None, ("main",))
+    seeded = single_body.physical_system()
+    (region,) = (r for r in seeded.regions if r.kind == AcousticRegionKind.BOUNDED_AIR)
+    assert [group.name for group in region.volume_groups] == ["Chamber"]
+    both_bodies = tuple(
+        PhysicalGroupRef(mesh_id=region.mesh_ids[0], dimension=3, name=name) for name in mesh.volume_groups
+    )
+    system = replace(
+        seeded, regions=tuple(replace(r, volume_groups=both_bodies) if r.id == region.id else r for r in seeded.regions)
+    )
+
+    dialog = SystemConfigDialog((mesh,), system, ("main",))
+
+    table = dialog.boundaries_table
+    listed = {
+        table.item(row, 2).text()
+        for row in range(table.rowCount())
+        if table.item(row, 0).data(Qt.ItemDataRole.UserRole) == region.id
+    }
+    assert listed == {"Chamber wall", "Port wall"}
+    applied = dialog.physical_system()
+    assert next(r for r in applied.regions if r.id == region.id).volume_groups == both_bodies
+
+
 def test_system_dialog_opens_with_an_incomplete_saved_region_selection() -> None:
     system = _configured_fixture_dialog().physical_system()
     fem, _bem = inspect_system_meshes(_fixture_mesh_entries())
