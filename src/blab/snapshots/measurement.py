@@ -38,6 +38,32 @@ def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> 
     return bool(getattr(dataset, "flat_target_normalization_enabled", True)), float(reference_angle_deg)
 
 
+def source_channel_configs(source: SnapshotEntry) -> tuple[ChannelConfig, ...]:
+    """An entry's channel settings plus default settings for any other channel its results have."""
+
+    channels = list(source.content.channel_configs)
+    names = {channel.name for channel in channels}
+    live = source.content.results.get("live_dataset")
+    for result in () if live is None else live.ordered_results():
+        for name in () if result.channel_names is None else (str(value) for value in result.channel_names):
+            if name not in names:
+                channels.append(ChannelConfig(name=name))
+                names.add(name)
+    return tuple(channels)
+
+
+def measurement_file_name(item: MeasurementFileInput) -> str:
+    return item.name if isinstance(item, MeasurementFileRef) else Path(item).name
+
+
+def measurement_file_bytes(item: MeasurementFileInput, store: SnapshotStore) -> bytes:
+    """A file's content: from disk for a path, from ``store`` for a file a Measurement already keeps."""
+
+    if isinstance(item, MeasurementFileRef):
+        return store.object_path(item.sha256).read_bytes()
+    return Path(item).read_bytes()
+
+
 def create_measurement(
     source: SnapshotEntry,
     channels: Sequence[str],
@@ -50,7 +76,7 @@ def create_measurement(
 ) -> SnapshotContent:
     """Measurement content from ``source``'s settings for the selected ``channels`` and their files.
 
-    Channels keep the source's order; a channel not selected is left out completely. Each channel's settings
+    Channels keep the source's order (``source_channel_configs``); a channel not selected is left out completely. Each channel's settings
     not in ``applied[name]`` are stored neutral. Usable files are copied unchanged into ``store``; rejected ones
     (see ``read_measurement_files``) are not kept. Raises ``MeasurementSetError`` when the files can't form a
     Measurement. Add the result with ``SnapshotList.add_measurement``.
@@ -59,7 +85,7 @@ def create_measurement(
     selected = set(channels)
     configs = tuple(
         neutralized(channel, applied.get(channel.name, ()))
-        for channel in source.content.channel_configs
+        for channel in source_channel_configs(source)
         if channel.name in selected
     )
     measured_channels = tuple(
@@ -117,11 +143,8 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
 def _store_usable_files(paths: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
     named: list[tuple[MeasurementFileRef | Path, str, bytes]] = []
     for item in paths:
-        if isinstance(item, MeasurementFileRef):
-            named.append((item, item.name, store.object_path(item.sha256).read_bytes()))
-        else:
-            path = Path(item)
-            named.append((path, path.name, path.read_bytes()))
+        item = item if isinstance(item, MeasurementFileRef) else Path(item)
+        named.append((item, measurement_file_name(item), measurement_file_bytes(item, store)))
     usable, _rejected = read_measurement_files((name, data) for _, name, data in named)
     kept = {file.name for file in usable}
     refs = []

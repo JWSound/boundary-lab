@@ -109,6 +109,10 @@ class SnapshotsController(QObject):
             raise ValueError("There is no Latest to copy.")
         return self._edit(lambda: self._snapshots.add_snapshot(latest.content.copy()))
 
+    def add_measurement(self, content: SnapshotContent) -> SnapshotEntry:
+        """Add a Measurement below Latest; Main and the Overlays stay, so the plots are not redrawn."""
+        return self._edit(lambda: self._snapshots.add_measurement(content))
+
     def rename(self, entry_id: str, name: str) -> None:
         name = name.strip()
         if not name or name == self._snapshots.entry(entry_id).name:

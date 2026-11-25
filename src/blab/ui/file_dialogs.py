@@ -40,6 +40,23 @@ class FileDialogService:
         )
         return self._accepted_file(path_text)
 
+    def open_files(
+        self,
+        parent: QWidget | None,
+        title: str,
+        file_filter: str = "All files (*)",
+    ) -> list[Path]:
+        path_texts, _selected_filter = QFileDialog.getOpenFileNames(
+            parent,
+            title,
+            str(self.last_used_directory()),
+            file_filter,
+        )
+        paths = [Path(text) for text in path_texts if text]
+        if paths:
+            self._remember_directory(paths[0].parent)
+        return paths
+
     def save_file(
         self,
         parent: QWidget | None,

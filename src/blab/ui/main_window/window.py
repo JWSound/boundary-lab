@@ -57,6 +57,7 @@ from blab.ui.main_window.generator_documents import GeneratorDocumentsMixin
 from blab.ui.main_window.geometry_store import GeometryStore
 from blab.ui.main_window.geometry_workflow import GeometryWorkflowController
 from blab.ui.main_window.main_display import MainDisplayMixin
+from blab.ui.main_window.measurements import MeasurementsMixin
 from blab.ui.main_window.mesh_workflow import MeshWorkflowMixin
 from blab.ui.main_window.observation_planes import ObservationPlaneController
 from blab.ui.main_window.overlay_presenter import OverlayPresenterMixin
@@ -118,6 +119,7 @@ class MainWindow(
     PlotPresenterMixin,
     OverlayPresenterMixin,
     MainDisplayMixin,
+    MeasurementsMixin,
     QMainWindow,
 ):
     mesh_state_changed = Signal(str)
@@ -395,6 +397,7 @@ class MainWindow(
 
         self.preview = MeshPreview()
         self.snapshots_panel = SnapshotsPanel(self.snapshots)
+        self.snapshots_panel.add_measurement_requested.connect(self.open_measurement_dialog)
         self._apply_field_preferences()
         self.observation_plane_controller = ObservationPlaneController(
             self,

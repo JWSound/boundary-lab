@@ -6,7 +6,7 @@ forwards user actions to it; it rebuilds itself whenever the controller emits ``
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QAction, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMenu,
+    QPushButton,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -38,6 +39,9 @@ NEW_GROUP_NAME = "Group"
 FULL = "Full"
 COMPACT = "Compact"
 COMPACT_TOOLTIP = "Compact: no pressure fields (observation planes need a Full snapshot)"
+ADD_MEASUREMENT_TEXT = "Add Measurement Data…"
+ADD_MEASUREMENT_DISABLED_TOOLTIP = "Solve first or open a project with results"
+ADD_MEASUREMENT_TOOLTIP = "Import measured polar responses as a Measurement, with an entry's channel settings"
 
 
 class _OverlayBoxDelegate(QStyledItemDelegate):
@@ -104,6 +108,9 @@ class _SnapshotsTree(QTreeWidget):
 
 class SnapshotsPanel(QWidget):
     """Tree of the Snapshot list: name (inline rename), Main, Overlay and Latest's copy button."""
+
+    #: The "Add Measurement Data…" button was clicked; the window opens the pop-up.
+    add_measurement_requested = Signal()
 
     def __init__(self, controller, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -191,6 +198,10 @@ class SnapshotsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(settings)
         layout.addWidget(self.tree)
+        self.add_measurement_button = QPushButton(ADD_MEASUREMENT_TEXT, self)
+        self.add_measurement_button.setObjectName("add_measurement_button")
+        self.add_measurement_button.clicked.connect(self.add_measurement_requested)
+        layout.addWidget(self.add_measurement_button)
 
         controller.changed.connect(self.refresh)
         self.refresh()
@@ -369,6 +380,11 @@ class SnapshotsPanel(QWidget):
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
         self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
         self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
+        has_entries = bool(self.controller.snapshots.entries_in_list_order())
+        self.add_measurement_button.setEnabled(has_entries)
+        self.add_measurement_button.setToolTip(
+            ADD_MEASUREMENT_TOOLTIP if has_entries else ADD_MEASUREMENT_DISABLED_TOOLTIP
+        )
 
     # -- user actions ---------------------------------------------------------
 
