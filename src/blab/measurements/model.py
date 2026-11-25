@@ -60,6 +60,21 @@ class MeasurementSource:
     def with_flat_target_enabled(self, enabled: bool) -> MeasurementSource:
         return replace(self, flat_target_enabled=bool(enabled))
 
+    def with_channel_edits(self, before: Iterable[ChannelConfig], after: Iterable[ChannelConfig]) -> MeasurementSource:
+        """Mark each setting that changed from ``before`` to ``after`` as applied, so Edit… keeps it."""
+
+        old = {channel.name: channel for channel in before}
+        new = {channel.name: channel for channel in after}
+        return replace(
+            self,
+            channels=tuple(
+                replace(channel, applied=channel.applied | changed_settings(old[channel.name], new[channel.name]))
+                if channel.name in old and channel.name in new
+                else channel
+                for channel in self.channels
+            ),
+        )
+
     def to_json(self) -> dict[str, Any]:
         return {
             "source_name": self.source_name,
@@ -97,6 +112,22 @@ def _file_ref(raw: dict[str, Any]) -> MeasurementFileRef:
     if len(sha256) != 64 or not name or "/" in name or "\\" in name or name in {".", ".."}:
         raise ValueError(f"Invalid measurement file reference {raw!r}.")
     return MeasurementFileRef(sha256, name)
+
+
+def changed_settings(before: ChannelConfig, after: ChannelConfig) -> frozenset[ChannelSetting]:
+    """The settings whose values differ between ``before`` and ``after``; voltage is no setting here."""
+
+    return frozenset(
+        setting
+        for setting, differs in (
+            (ChannelSetting.HPF, before.hpf != after.hpf),
+            (ChannelSetting.LPF, before.lpf != after.lpf),
+            (ChannelSetting.TRIM, before.level_db != after.level_db),
+            (ChannelSetting.DELAY, before.delay_ms != after.delay_ms),
+            (ChannelSetting.POLARITY, before.polarity != after.polarity),
+        )
+        if differs
+    )
 
 
 def neutralized(channel: ChannelConfig, applied: Iterable[ChannelSetting]) -> ChannelConfig:

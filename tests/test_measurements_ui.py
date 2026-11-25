@@ -484,3 +484,24 @@ def test_edit_keeps_a_channel_the_source_no_longer_has_with_its_own_settings(mai
     edited = main_window.snapshots.snapshots.entry(measurement.id).content
     assert edited.channel_configs == (ChannelConfig("main"), ChannelConfig("tw", delay_ms=1.0))
     assert [ref.name for ref in edited.measurement.channel("tw").files] == ["tw hor 0.frd"]
+
+
+def test_a_setting_changed_in_the_channel_editor_becomes_applied_and_survives_edit(
+    main_window, monkeypatch, tmp_path
+) -> None:
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main", level_db=-3.0),))
+    measurement = _measurement_without_hpf(main_window, monkeypatch, tmp_path)
+    edited_hpf = CrossoverConfig("highpass", "butterworth", 2, 120.0)
+
+    main_window.snapshots.set_channel_configs(measurement.id, (ChannelConfig("main", level_db=-3.0, hpf=edited_hpf),))
+
+    stored = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert stored.measurement.channel("main").applied == frozenset(ChannelSetting)
+    dialog = _open_edit(main_window, measurement)
+    assert dialog.channel_row("main").setting_boxes[ChannelSetting.HPF].isChecked()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main", level_db=-3.0, hpf=edited_hpf),)

@@ -88,7 +88,13 @@ class SnapshotContent:
         )
 
     def with_channel_configs(self, channel_configs: tuple[ChannelConfig, ...]) -> SnapshotContent:
-        return replace(self, channel_configs=tuple(channel_configs))
+        """These settings (the channel editor); a Measurement then applies every setting the edit changed."""
+
+        channel_configs = tuple(channel_configs)
+        measurement = self.measurement
+        if measurement is not None:
+            measurement = measurement.with_channel_edits(self.channel_configs, channel_configs)
+        return replace(self, channel_configs=channel_configs, measurement=measurement)
 
 
 @dataclass(eq=False)
