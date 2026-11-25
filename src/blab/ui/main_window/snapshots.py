@@ -33,6 +33,8 @@ class SnapshotsController(QObject):
     changed = Signal()
     #: Emitted when the plots should be redrawn from Main (Main switched, or a solve left no new Latest).
     main_changed = Signal()
+    #: Emitted when ``reset`` replaces the whole list (new or opened project), before ``changed``.
+    list_replaced = Signal()
 
     def __init__(
         self,
@@ -221,4 +223,5 @@ class SnapshotsController(QObject):
         self._snapshots = SnapshotList() if snapshots is None else snapshots
         self._pending = None
         self.revision += 1
+        self.list_replaced.emit()
         self.changed.emit()

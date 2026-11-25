@@ -54,7 +54,7 @@ class MeasurementsMixin:
             sources = [other for other in self.snapshots.snapshots.entries_in_list_order() if other is not entry]
             source = next((other for other in sources if other.name == measurement.source_name), None)
             initial = MeasurementSelection(
-                "" if source is None else source.id,
+                entry.id if source is None else source.id,
                 tuple(channel.name for channel in measurement.channels),
                 {channel.name: channel.applied for channel in measurement.channels},
                 {channel.name: channel.files for channel in measurement.channels},
@@ -67,6 +67,7 @@ class MeasurementsMixin:
                     submit=lambda selection: self._apply_measurement_edit(entry_id, initial.source_id, selection),
                     initial=initial,
                     confirm_source_change=self._confirm_measurement_source_change,
+                    source_gone=entry if source is None else None,
                     title=f"Edit '{entry.name}'",
                     submit_text="Apply",
                     parent=self,
@@ -128,7 +129,11 @@ class MeasurementsMixin:
         )
 
     def _apply_measurement_edit(self, entry_id: str, source_id: str, selection: MeasurementSelection) -> None:
-        """Replace the Measurement's content; ``source_id`` is its source's id when Edit… opened ("" if gone)."""
+        """Replace the Measurement's content; ``source_id`` is its source's id when Edit… opened.
+
+        ``source_id`` is the Measurement's own id when its source was gone; the dialog then offers the
+        Measurement itself in its place.
+        """
         try:
             entry = self.snapshots.snapshots.entry(entry_id)
         except KeyError:
@@ -136,7 +141,9 @@ class MeasurementsMixin:
         if selection.source_id == source_id:
             content = edit_measurement(
                 entry,
-                self.snapshots.snapshots.entry(source_id) if self._has_entry(source_id) else None,
+                None
+                if source_id == entry_id or not self._has_entry(source_id)
+                else self.snapshots.snapshots.entry(source_id),
                 selection.channels,
                 selection.files,
                 self.snapshots.store,

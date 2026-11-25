@@ -322,3 +322,72 @@ def test_changing_the_source_asks_first_then_recopies_settings_and_keeps_same_na
     ]
     tooltip = main_window.snapshots_panel.item_for(measurement.id).toolTip(NAME_COLUMN)
     assert tooltip.startswith(f"Channel settings from '{other.name}'")
+
+
+HPF = CrossoverConfig("highpass", "linkwitz_riley", 4, 80.0)
+
+
+def _measurement_without_hpf(main_window, monkeypatch, tmp_path, source_id=None):
+    def untick_hpf(dialog) -> None:
+        if source_id is not None:
+            dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(source_id))
+            dialog.channel_row("main").add_files_button.click()
+        dialog.channel_row("main").setting_boxes[ChannelSetting.HPF].setChecked(False)
+
+    files = _measurement_files(tmp_path)[:3]
+    measurement = _create_measurement(main_window, monkeypatch, files, configure=untick_hpf)
+    assert measurement.content.channel_configs == (ChannelConfig("main", level_db=-3.0),)
+    return measurement
+
+
+def test_a_setting_applied_again_is_copied_from_the_source(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main", level_db=-3.0, hpf=HPF),))
+    measurement = _measurement_without_hpf(main_window, monkeypatch, tmp_path)
+    # A channel-editor edit on the Measurement survives Edit… for a setting that stays applied.
+    main_window.snapshots.set_channel_configs(measurement.id, (ChannelConfig("main", level_db=-1.0),))
+
+    dialog = _open_edit(main_window, measurement)
+    dialog.channel_row("main").setting_boxes[ChannelSetting.HPF].setChecked(True)
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main", level_db=-1.0, hpf=HPF),)
+    assert edited.measurement.channel("main").applied == frozenset(ChannelSetting)
+
+
+def test_without_its_source_a_deselected_setting_stays_neutral(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    main_window.snapshots_panel.copy_button.click()
+    source = main_window.snapshots_panel.current_entry()
+    main_window.snapshots.set_channel_configs(source.id, (ChannelConfig("main", level_db=-3.0, hpf=HPF),))
+    measurement = _measurement_without_hpf(main_window, monkeypatch, tmp_path, source_id=source.id)
+    main_window.snapshots.delete(source.id)
+
+    dialog = _open_edit(main_window, measurement)
+    assert dialog.source_combo.currentText() == f"{source.name} (deleted)"
+    row = dialog.channel_row("main")
+    hpf = row.setting_boxes[ChannelSetting.HPF]
+    assert not hpf.isEnabled() and not hpf.isChecked()
+    assert hpf.toolTip() == f"Source '{source.name}' no longer exists"
+    assert row.setting_boxes[ChannelSetting.TRIM].isEnabled()
+    row.file_list.item(1).setSelected(True)
+    row.remove_files_button.click()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main", level_db=-3.0),)
+    assert edited.measurement.source_name == source.name
+    assert [ref.name for ref in edited.measurement.channel("main").files] == ["main hor 0.frd", "main ver 0.frd"]
+
+
+def test_a_new_project_closes_the_open_pop_up(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    measurement = _create_measurement(main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd")])
+    _open_edit(main_window, measurement)
+    monkeypatch.setattr(main_window.project_workflow, "confirm_unsaved_project_changes", lambda *_a: True)
+
+    main_window.new_project()
+
+    assert main_window.measurement_dialog is None

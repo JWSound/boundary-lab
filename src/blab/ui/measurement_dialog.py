@@ -40,6 +40,7 @@ from blab.snapshots.measurement import MeasurementFileInput, measurement_file_na
 MEASUREMENT_FILE_FILTER = "Measurements (*.frd *.txt);;All files (*)"
 NO_USABLE_FILES = "No selected channel has a usable measurement file."
 CHANNEL_LEFT_OUT = "No usable files – channel left out"
+SOURCE_GONE_TOOLTIP = "Source '{name}' no longer exists"
 REJECTED_COLOR = QColor("red")
 SETTING_LABELS = {
     ChannelSetting.HPF: "HPF",
@@ -183,7 +184,9 @@ class MeasurementDialog(QDialog):
     """Pick a source entry, its channels and settings, and files per channel; ``submit`` creates the result.
 
     ``submit`` raises :class:`MeasurementSetError` (shown in the dialog, which stays open) when the files
-    can't form a Measurement; otherwise the dialog closes.
+    can't form a Measurement; otherwise the dialog closes. Edit… passes ``initial`` and, when the edited
+    Measurement's source no longer exists, the Measurement itself as ``source_gone``: it is offered as
+    "<source> (deleted)" with only its own channels, and settings it doesn't apply can't be ticked.
     """
 
     def __init__(
@@ -196,6 +199,7 @@ class MeasurementDialog(QDialog):
         source_id: str | None = None,
         initial: MeasurementSelection | None = None,
         confirm_source_change: Callable[[SnapshotEntry], bool] | None = None,
+        source_gone: SnapshotEntry | None = None,
         title: str = "Add Measurement Data",
         submit_text: str = "Create",
         parent: QWidget | None = None,
@@ -205,6 +209,7 @@ class MeasurementDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(640, 640)
         self._sources = {entry.id: entry for entry in sources}
+        self._source_gone = source_gone
         self._pick_files = pick_files
         self._read_file = read_file
         self._submit = submit
@@ -217,6 +222,9 @@ class MeasurementDialog(QDialog):
         self.source_combo.setToolTip("The entry whose channels and channel settings the Measurement uses")
         for entry in sources:
             self.source_combo.addItem(entry.name, entry.id)
+        if source_gone is not None:
+            self._sources[source_gone.id] = source_gone
+            self.source_combo.insertItem(0, f"{source_gone.content.measurement.source_name} (deleted)", source_gone.id)
         start_id = initial.source_id if initial is not None else source_id
         index = self.source_combo.findData(start_id)
         self.source_combo.setCurrentIndex(max(index, 0))
@@ -309,6 +317,21 @@ class MeasurementDialog(QDialog):
                 row.add_files(old.files)
             self._channels_layout.insertWidget(len(self._rows), row)
             self._rows.append(row)
+        if source is not None and source is self._source_gone:
+            self._lock_settings_without_source(source)
+
+    def _lock_settings_without_source(self, measurement: SnapshotEntry) -> None:
+        """Without the source, a setting the Measurement stores neutral has no value to apply again."""
+        stored = measurement.content.measurement
+        tooltip = SOURCE_GONE_TOOLTIP.format(name=stored.source_name)
+        for row in self._rows:
+            channel = stored.channel(row.name)
+            applied = frozenset() if channel is None else channel.applied
+            for setting, box in row.setting_boxes.items():
+                if setting not in applied:
+                    box.setChecked(False)
+                    box.setEnabled(False)
+                    box.setToolTip(tooltip)
 
     def _on_source_changed(self, index: int) -> None:
         """Rebuild the channels for the new source, once ``confirm_source_change`` (if any) agrees."""

@@ -316,6 +316,7 @@ class MainWindow(
         )
         self.snapshots.main_changed.connect(self._display_main)
         self.snapshots.changed.connect(self.refresh_overlays)
+        self.snapshots.list_replaced.connect(self.discard_measurement_dialog)
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
