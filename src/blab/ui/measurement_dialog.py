@@ -55,7 +55,8 @@ SETTING_LABELS = {
 class MeasurementSelection:
     """What the pop-up collects: the source entry, the selected channels and per channel settings and files.
 
-    ``applied`` and ``files`` are keyed by channel name and may hold channels that are not selected.
+    ``applied`` and ``files`` are keyed by channel name and may hold channels that are not selected. ``files``
+    holds only the files the pop-up found usable.
     """
 
     source_id: str
@@ -131,6 +132,13 @@ class MeasurementChannelRow(QGroupBox):
     @property
     def rejected(self) -> tuple[RejectedFile, ...]:
         return tuple(result for result in self._results if isinstance(result, RejectedFile))
+
+    @property
+    def usable_files(self) -> tuple[MeasurementFileInput, ...]:
+        """The files that gave a usable measurement; rejected and unreadable ones are never read again."""
+        return tuple(
+            item for item, result in zip(self._files, self._results, strict=True) if isinstance(result, MeasurementFile)
+        )
 
     def applied(self) -> frozenset[ChannelSetting]:
         return frozenset(setting for setting, box in self.setting_boxes.items() if box.isChecked())
@@ -289,7 +297,7 @@ class MeasurementDialog(QDialog):
             str(self.source_combo.currentData()),
             tuple(row.name for row in self._rows if row.selected and row.usable),
             {row.name: row.applied() for row in self._rows},
-            {row.name: row.files for row in self._rows},
+            {row.name: row.usable_files for row in self._rows},
         )
 
     # -- actions --------------------------------------------------------------------

@@ -155,6 +155,35 @@ def test_of_two_files_with_one_name_only_the_rejected_one_is_red(main_window, mo
     assert stored == (tmp_path / "usable" / "main hor 0.frd").read_bytes()
 
 
+def test_an_unreadable_file_is_red_and_left_out_at_create(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    missing = tmp_path / "gone" / "main hor 30.frd"
+    dialog = _open_dialog(main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd"), missing])
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+    assert row.file_list.item(1).text().startswith("main hor 30.frd – can't be read")
+
+    dialog.create_button.click()
+
+    measurement = main_window.snapshots.snapshots.entries_in_list_order()[1]
+    assert [ref.name for ref in measurement.content.measurement.channel("main").files] == ["main hor 0.frd"]
+
+
+def test_a_file_that_can_no_longer_be_read_at_create_is_reported_in_the_pop_up(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    entries = main_window.snapshots.snapshots.entries_in_list_order()
+    vanishing = _write_frd(tmp_path, "main hor 0.frd")
+    dialog = _open_dialog(main_window, monkeypatch, [vanishing])
+    dialog.channel_row("main").add_files_button.click()
+    vanishing.unlink()
+
+    assert not dialog.create()
+
+    assert dialog.error_label.text().startswith("main hor 0.frd can't be read")
+    assert main_window.snapshots.snapshots.entries_in_list_order() == entries
+    assert main_window.measurement_dialog is dialog and dialog.isVisible()
+
+
 def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_path) -> None:
     fake_solve(main_window)
     entries = main_window.snapshots.snapshots.entries_in_list_order()

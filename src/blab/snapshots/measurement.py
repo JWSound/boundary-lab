@@ -17,6 +17,7 @@ from blab.measurements.model import (
     neutralized,
     with_settings_from,
 )
+from blab.measurements.resampling import MeasurementSetError
 from blab.measurements.synthesis import MeasurementDataset, build_measurement_dataset
 from blab.snapshots.model import SnapshotContent, SnapshotEntry
 from blab.snapshots.store import SnapshotStore
@@ -79,8 +80,8 @@ def create_measurement(
 
     Channels keep the source's order (``source_channel_configs``); a channel not selected is left out completely. Each channel's settings
     not in ``applied[name]`` are stored neutral. Usable files are copied unchanged into ``store``; rejected ones
-    (see ``read_measurement_files``) are not kept. Raises ``MeasurementSetError`` when the files can't form a
-    Measurement. Add the result with ``SnapshotList.add_measurement``.
+    (see ``read_measurement_files``) are not kept. Raises ``MeasurementSetError`` when a file can't be read or
+    the files can't form a Measurement. Add the result with ``SnapshotList.add_measurement``.
     """
 
     selected = set(channels)
@@ -199,13 +200,19 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
     )
 
 
+def _read(item: MeasurementFileInput, store: SnapshotStore) -> bytes:
+    try:
+        return measurement_file_bytes(item, store)
+    except OSError as error:
+        name = measurement_file_name(item)
+        raise MeasurementSetError(f"{name} can't be read ({error.strerror or error})") from error
+
+
 def _store_usable_files(items: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
     """Copy the usable ``items`` into ``store``; a result is matched to its input by position, not name."""
 
     inputs = [item if isinstance(item, MeasurementFileRef) else Path(item) for item in items]
-    results = parse_measurement_files(
-        (measurement_file_name(item), measurement_file_bytes(item, store)) for item in inputs
-    )
+    results = parse_measurement_files((measurement_file_name(item), _read(item, store)) for item in inputs)
     refs = []
     for item, result in zip(inputs, results, strict=True):
         if not isinstance(result, MeasurementFile):
