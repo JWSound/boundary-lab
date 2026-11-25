@@ -10,15 +10,17 @@ from enum import StrEnum
 from typing import Any
 
 from blab.config import ChannelConfig
+from blab.measurements.model import MeasurementSource
 from blab.snapshots.results import compact_results, copy_results, session_results, store_compiled_meshes
 from blab.snapshots.store import SnapshotStore, StoredInputs
 
 
 class EntryKind(StrEnum):
-    """Latest (the most recent solve, always first) or a Snapshot (a kept copy)."""
+    """Latest (the most recent solve, always first), a Snapshot (a kept copy) or a Measurement (imported data)."""
 
     LATEST = "latest"
     SNAPSHOT = "snapshot"
+    MEASUREMENT = "measurement"
 
 
 class DropPosition(StrEnum):
@@ -43,13 +45,15 @@ class SnapshotContent:
     """What an entry keeps: stored inputs, its own channel settings and its result session.
 
     ``results`` maps ``result_io.SESSION_FIELDS`` to values. ``inputs`` is a ``StoredInputs`` or ``None``
-    when the inputs are unknown (results saved before Snapshots existed).
+    when the inputs are unknown (results saved before Snapshots existed) or the entry is a Measurement.
+    A Measurement's ``measurement`` holds what it keeps; its ``results`` are derived from the stored files.
     """
 
     inputs: StoredInputs | None
     channel_configs: tuple[ChannelConfig, ...]
     results: dict[str, Any]
     compact: bool = False
+    measurement: MeasurementSource | None = None
 
     @classmethod
     def from_session(
@@ -75,9 +79,13 @@ class SnapshotContent:
         return replace(self, results=copy_results(self.results))
 
     def compacted(self) -> SnapshotContent:
-        """This content without pressure fields. Compact can't become Full again."""
+        """This content without pressure fields. Compact can't become Full again; a Measurement has no choice."""
 
-        return self if self.compact else replace(self, results=compact_results(self.results), compact=True)
+        return (
+            self
+            if self.compact or self.measurement is not None
+            else replace(self, results=compact_results(self.results), compact=True)
+        )
 
     def with_channel_configs(self, channel_configs: tuple[ChannelConfig, ...]) -> SnapshotContent:
         return replace(self, channel_configs=tuple(channel_configs))
@@ -95,6 +103,10 @@ class SnapshotEntry:
     @property
     def is_latest(self) -> bool:
         return self.kind is EntryKind.LATEST
+
+    @property
+    def is_measurement(self) -> bool:
+        return self.kind is EntryKind.MEASUREMENT
 
 
 @dataclass(eq=False)
@@ -244,6 +256,25 @@ class SnapshotList:
             created_at,
             content,
             previous=previous,
+        )
+        self._items.insert(self._first_free_index(), entry)
+        if self._main_id is None:
+            self._main_id = entry.id
+        return entry
+
+    def add_measurement(
+        self, content: SnapshotContent, *, name: str | None = None, created_at: datetime | None = None
+    ) -> SnapshotEntry:
+        """Add a Measurement directly below Latest; Main and the Overlays stay (only an empty list gets a Main).
+
+        A Measurement is never compacted and never becomes the Previous snapshot.
+        """
+
+        if content.measurement is None:
+            raise ValueError("A Measurement entry needs measurement content.")
+        created_at = created_at or datetime.now()
+        entry = SnapshotEntry(
+            name or f"Measurement – {created_at:%Y-%m-%d %H:%M}", EntryKind.MEASUREMENT, created_at, content
         )
         self._items.insert(self._first_free_index(), entry)
         if self._main_id is None:
@@ -491,6 +522,9 @@ class SnapshotList:
             raise ValueError("Overlays must be listed entries other than Main.")
         if len(self._overlay_ids) > MAX_OVERLAYS:
             raise ValueError(f"At most {MAX_OVERLAYS} Overlays")
+        for entry in entries:
+            if entry.is_measurement != (getattr(entry.content, "measurement", None) is not None):
+                raise ValueError(f"Entry {entry.name!r}: only Measurements hold measurement content.")
 
     # Internals
 

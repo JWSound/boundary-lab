@@ -358,3 +358,67 @@ def test_first_solve_makes_no_previous_snapshot():
     latest = snapshots.finish_solve(content())
     assert snapshots.entries_in_list_order() == (latest,)
     assert snapshots.overlays_in_list_order() == ()
+
+
+def measurement():
+    from blab.measurements.model import MeasurementSource
+
+    return SnapshotContent(None, (), {}, measurement=MeasurementSource("Latest", True, 0.0, ()))
+
+
+def test_a_measurement_goes_directly_below_latest_and_leaves_main_and_overlays_alone():
+    snapshots, (latest, snapshot) = _list_with_snapshots(1)
+    snapshots.set_overlay(snapshot.id, True)
+
+    added = snapshots.add_measurement(measurement(), created_at=WHEN)
+
+    assert snapshots.entries_in_list_order() == (latest, added, snapshot)
+    assert added.name == "Measurement – 2026-11-25 14:30" and added.is_measurement and not added.previous
+    assert snapshots.main is latest and snapshots.overlays_in_list_order() == (snapshot,)
+
+
+def test_a_measurement_ignores_compact_new_snapshots_and_cant_be_compacted():
+    snapshots = SnapshotList()
+    snapshots.set_latest(content())
+    snapshots.compact_new_snapshots = True
+
+    added = snapshots.add_measurement(measurement())
+
+    assert not added.content.compact and added.content.compacted() is added.content
+
+
+def test_a_measurement_is_never_the_previous_snapshot():
+    snapshots = SnapshotList()
+    snapshots.set_latest(content())
+    added = snapshots.add_measurement(measurement())
+    snapshots.set_main(added.id)
+
+    snapshots.finish_solve(content())
+
+    previous = [entry for entry in snapshots.entries_in_list_order() if entry.previous]
+    assert added in snapshots.entries_in_list_order() and not added.previous
+    assert len(previous) == 1 and not previous[0].is_measurement
+
+
+def test_a_measurement_overlay_follows_the_overlay_rules_when_a_solve_finishes():
+    snapshots, entries = _list_with_snapshots(3)
+    added = snapshots.add_measurement(measurement())
+    for entry in (*entries[1:], added):
+        snapshots.set_overlay(entry.id, True)
+    last = snapshots.overlays_in_list_order()[-1]
+
+    snapshots.finish_solve(content())
+
+    assert snapshots.is_overlay(added.id) != (last is added)
+    assert not snapshots.is_overlay(last.id)
+
+
+def test_only_measurements_hold_measurement_content():
+    snapshots = SnapshotList()
+    with pytest.raises(ValueError):
+        snapshots.add_measurement(content())
+    snapshots.add_measurement(measurement())
+    raw = snapshots.to_json(lambda entry: entry.content)
+    raw["items"][0]["kind"] = "snapshot"
+    with pytest.raises(ValueError, match="measurement content"):
+        SnapshotList.from_json(raw, lambda value: value)

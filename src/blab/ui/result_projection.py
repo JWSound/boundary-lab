@@ -16,6 +16,7 @@ from blab.live import (
     TransducerMotionDataset,
 )
 from blab.max_spl import MaxSplLimit
+from blab.measurements.synthesis import MeasurementDataset, measurement_projection_datasets
 from blab.polar_channels import PolarChannelBasis, finite_pressure_spl
 from blab.postprocess import PrepConfig, _normalize_plane_to_reference_angle, prepare_visualization_data_from_arrays
 from blab.spinorama import SpinoramaCurves, compute_spinorama_from_planes
@@ -265,6 +266,34 @@ class ResultProjectionService:
         interface_velocity: InterfaceVelocityDataset | None = None,
         interface_radiation: InterfaceRadiationDataset | None = None,
     ) -> VisualizationProjection | None:
+        if isinstance(dataset, MeasurementDataset):
+            return self._prepare_measurement(dataset, channels, options)
+        return self._prepare_solve(
+            dataset,
+            channels,
+            options,
+            transducer_motion,
+            electrical_impedance,
+            acoustic_load_impedance,
+            max_spl_limits,
+            voltage_channel_names,
+            interface_velocity,
+            interface_radiation,
+        )
+
+    def _prepare_solve(
+        self,
+        dataset: LiveSolveDataset,
+        channels: tuple[ChannelConfig, ...],
+        options: ProjectionOptions,
+        transducer_motion: TransducerMotionDataset | None = None,
+        electrical_impedance: ElectricalImpedanceDataset | None = None,
+        acoustic_load_impedance: AcousticLoadImpedanceDataset | None = None,
+        max_spl_limits: dict[str, MaxSplLimit] | None = None,
+        voltage_channel_names: frozenset[str] = frozenset(),
+        interface_velocity: InterfaceVelocityDataset | None = None,
+        interface_radiation: InterfaceRadiationDataset | None = None,
+    ) -> VisualizationProjection | None:
         dataset.set_channel_synthesis(
             channels,
             flat_target_reference_angle_deg=options.horizontal_reference_angle_deg,
@@ -406,6 +435,29 @@ class ResultProjectionService:
             max_spl=max_spl_projection,
             spinorama_planes=spinorama_planes,
             spinorama_spherical=spinorama_spherical,
+        )
+
+    def _prepare_measurement(
+        self, dataset: MeasurementDataset, channels: tuple[ChannelConfig, ...], options: ProjectionOptions
+    ) -> VisualizationProjection | None:
+        """Project measured data: its own flat target feeds spinorama and Isobars; on-axis and group delay are raw.
+
+        Measurements have no impedance, sphere, motion or electrical data.
+        """
+        dataset.set_channel_synthesis(channels)
+        corrected, uncorrected = measurement_projection_datasets(dataset)
+        directivity = self._prepare_solve(corrected, channels, options)
+        raw = directivity
+        if dataset.flat_target_normalization_enabled:
+            raw = self._prepare_solve(uncorrected, channels, options)
+        if directivity is None or raw is None:
+            return None
+        return VisualizationProjection(
+            isobar=directivity.isobar,
+            impedance=None,
+            response=raw.response,
+            group_delay=raw.group_delay,
+            spinorama_planes=directivity.spinorama_planes,
         )
 
 
