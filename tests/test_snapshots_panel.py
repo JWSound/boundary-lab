@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 
 from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
+from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
 from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN, OVERLAY_COLUMN
 from fake_solve import fake_solve
 
@@ -212,3 +213,58 @@ def test_main_stays_on_latest_in_the_panel(main_window) -> None:
 
     assert main_window.snapshots.snapshots.main.is_latest
     assert panel.item_for(copy.id).checkState(MAIN_COLUMN) == Qt.CheckState.Unchecked
+
+
+def test_new_snapshots_are_full_by_default_and_the_choice_is_saved(main_window, monkeypatch, tmp_path) -> None:
+    panel = main_window.snapshots_panel
+    workflow = main_window.project_workflow
+    path = tmp_path / "compact.blab"
+    fake_solve(main_window)
+    assert panel.new_snapshots_combo.currentText() == "Full"
+    panel.copy_button.click()
+    assert not panel.current_entry().content.compact
+    _save_as(main_window, monkeypatch, path)
+
+    panel.new_snapshots_combo.setCurrentText("Compact")
+    assert workflow.has_unsaved_project_changes()
+    panel.copy_button.click()
+    assert panel.current_entry().content.compact
+    assert not main_window.snapshots.snapshots.latest.content.compact
+    assert workflow.save_project()
+    _reopen(main_window, path)
+
+    assert panel.new_snapshots_combo.currentText() == "Compact"
+    latest, compact, full = main_window.snapshots.snapshots.entries_in_list_order()
+    assert latest.content.compact and compact.content.compact and not full.content.compact
+    assert not workflow.has_unsaved_project_changes()
+
+    workflow.new_project()
+    assert panel.new_snapshots_combo.currentText() == "Full"
+
+
+def test_reduce_to_compact_is_offered_only_on_full_snapshots(main_window) -> None:
+    panel = main_window.snapshots_panel
+    workflow = main_window.project_workflow
+    fake_solve(main_window)
+    panel.copy_button.click()
+    copy = panel.current_entry()
+    live = copy.content.results["live_dataset"]
+
+    panel.tree.setCurrentItem(panel.item_for(main_window.snapshots.snapshots.latest.id))
+    assert not panel.reduce_action.isEnabled()
+    panel.tree.setCurrentItem(panel.item_for(copy.id))
+    assert panel.reduce_action.isEnabled()
+    panel.reduce_action.trigger()
+
+    reduced = main_window.snapshots.snapshots.entry(copy.id)
+    assert reduced.content.compact
+    assert reduced.content.results["live_dataset"].results.keys() == live.results.keys()
+    assert workflow.has_unsaved_project_changes()
+    assert not panel.reduce_action.isEnabled()
+    assert "Compact" in panel.item_for(copy.id).toolTip(NAME_COLUMN)
+    projection = ResultProjectionService().prepare(
+        reduced.content.results["live_dataset"],
+        reduced.content.channel_configs,
+        ProjectionOptions(2, 2, None, 0, 0, 0, 0, -60, 0),
+    )
+    assert projection.response is not None and projection.isobar is not None

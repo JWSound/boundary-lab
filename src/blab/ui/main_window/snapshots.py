@@ -14,7 +14,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from blab.channel_synthesis import channel_configs_from_payload
-from blab.snapshots import SnapshotContent, SnapshotEntry, SnapshotList, SnapshotStore, StoredInputs
+from blab.snapshots import SnapshotContent, SnapshotEntry, SnapshotList, SnapshotRuleError, SnapshotStore, StoredInputs
 
 
 class SnapshotsController(QObject):
@@ -87,6 +87,25 @@ class SnapshotsController(QObject):
         if self._snapshots.is_overlay(entry_id) == overlay:
             return
         self._edit(lambda: self._snapshots.set_overlay(entry_id, overlay))
+
+    def set_compact_new_snapshots(self, compact: bool) -> None:
+        """The project's "New snapshots: Full / Compact" choice; existing entries keep what they are."""
+        if self._snapshots.compact_new_snapshots == compact:
+            return
+
+        def change() -> None:
+            self._snapshots.compact_new_snapshots = compact
+
+        self._edit(change)
+
+    def reduce_to_compact(self, entry_id: str) -> None:
+        """Drop a Snapshot's pressure fields for good; Latest is compacted only when saved."""
+        entry = self._snapshots.entry(entry_id)
+        if entry.is_latest:
+            raise SnapshotRuleError("Latest is reduced to Compact only when it is saved.")
+        if entry.content.compact:
+            return
+        self._edit(lambda: self._snapshots.replace_content(entry_id, entry.content.compacted()))
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()
