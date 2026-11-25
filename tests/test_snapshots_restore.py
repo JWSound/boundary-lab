@@ -3,16 +3,31 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 import blab.ui.main_window.project_workflow as project_workflow_module
 from blab.ui.snapshots_panel import MAIN_COLUMN
 from fake_solve import fake_solve
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def settled_preparations(main_window):
+    """Let the mesh preview preparation the imported meshes start finish before the window closes.
+
+    Closing the window while that job runs can deadlock the run in PreparationController.close.
+    """
+    yield
+    deadline = monotonic() + 30
+    while main_window.preparations.active and monotonic() < deadline:
+        QTest.qWait(10)
+    assert not main_window.preparations.active
 
 
 @pytest.fixture
