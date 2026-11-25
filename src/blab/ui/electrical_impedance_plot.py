@@ -10,6 +10,7 @@ from matplotlib.ticker import AutoMinorLocator, LogLocator, MaxNLocator
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
+from blab.plot_style import SECONDARY_LINE_WIDTH
 from blab.ui.plots import (
     DUAL_AXIS_LAYOUT,
     GRID_LINE_ALPHA,
@@ -167,8 +168,7 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
                 self._phase_lines[label] = self.phase_axes.plot(
                     [],
                     [],
-                    linewidth=1.2,
-                    linestyle=":",
+                    linewidth=SECONDARY_LINE_WIDTH,
                     color=magnitude_line.get_color(),
                 )[0]
                 self._series_visibility.setdefault(label, True)

@@ -464,6 +464,42 @@ def test_acoustic_impedance_trace_filter_hides_real_and_imaginary_pair() -> None
     assert canvas._lines[3].get_visible()
 
 
+def test_acoustic_impedance_imaginary_part_is_a_thinner_solid_line() -> None:
+    canvas = ImpedanceCanvas()
+    freqs = np.asarray([20.0, 1000.0, 20_000.0], dtype=np.float32)
+    canvas.update_plot(
+        freqs,
+        np.asarray(["Woofer"]),
+        np.asarray([[2.0, 8.0, 4.0]], dtype=np.float32),
+        np.asarray([[0.0, 6.0, -2.0]], dtype=np.float32),
+    )
+
+    real_line, imag_line = canvas._lines
+    assert imag_line.get_label() == "Woofer Z imag"
+    assert real_line.get_linestyle() == "-"
+    assert imag_line.get_linestyle() == "-"
+    assert imag_line.get_linewidth() < real_line.get_linewidth()
+
+
+def test_spinorama_directivity_indices_are_thinner_solid_lines() -> None:
+    canvas = SpinoramaCanvas()
+    canvas.update_curves(_spinorama_curves())
+
+    assert canvas._di_lines
+    thinnest_spl = min(line.get_linewidth() for line in canvas._spl_lines.values())
+    for di_line in canvas._di_lines.values():
+        assert di_line.get_linestyle() == "-"
+        assert di_line.get_linewidth() < thinnest_spl
+    legend = canvas.axes.get_legend()
+    assert legend is not None
+    di_handles = [
+        handle for handle, text in zip(legend.legend_handles, legend.get_texts()) if text.get_text() in canvas._di_lines
+    ]
+    assert di_handles
+    assert all(handle.get_linestyle() == "-" for handle in di_handles)
+    assert all(handle.get_linewidth() < thinnest_spl for handle in di_handles)
+
+
 def test_electrical_impedance_plot_uses_parallel_load_magnitude_and_phase_toggle() -> None:
     canvas = ElectricalImpedanceCanvas()
     freqs = np.asarray([20.0, 1000.0, 20_000.0], dtype=np.float32)
@@ -480,7 +516,11 @@ def test_electrical_impedance_plot_uses_parallel_load_magnitude_and_phase_toggle
     assert canvas.axes.get_ylabel() == "Impedance (Ω)"
     assert canvas.show_phase_action.isEnabled()
     assert not canvas.phase_axes.get_visible()
-    assert all(line.get_linestyle() == ":" for line in canvas._phase_lines.values())
+    assert all(line.get_linestyle() == "-" for line in canvas._phase_lines.values())
+    assert all(
+        canvas._phase_lines[label].get_linewidth() < canvas._magnitude_lines[label].get_linewidth()
+        for label in canvas._series_labels
+    )
     assert all(
         canvas._phase_lines[label].get_color() == canvas._magnitude_lines[label].get_color()
         for label in canvas._series_labels
@@ -525,7 +565,7 @@ def test_group_delay_plot_uses_audio_axis_trace_filter_and_signed_milliseconds()
     assert canvas._lines["Sum"].get_visible()
 
 
-def test_on_axis_plot_filters_solid_magnitudes_and_dotted_wrapped_phase(monkeypatch) -> None:
+def test_on_axis_plot_filters_solid_magnitudes_and_thinner_solid_wrapped_phase(monkeypatch) -> None:
     monkeypatch.setitem(
         rcParams,
         "axes.prop_cycle",
@@ -552,7 +592,11 @@ def test_on_axis_plot_filters_solid_magnitudes_and_dotted_wrapped_phase(monkeypa
 
     assert canvas._magnitude_lines["Sum"].get_color() == "#000000"
     assert all(line.get_linestyle() == "-" for line in canvas._magnitude_lines.values())
-    assert all(line.get_linestyle() == ":" for line in canvas._phase_lines.values())
+    assert all(line.get_linestyle() == "-" for line in canvas._phase_lines.values())
+    assert all(
+        canvas._phase_lines[label].get_linewidth() < canvas._magnitude_lines[label].get_linewidth()
+        for label in canvas._series_labels
+    )
     assert all(
         canvas._phase_lines[label].get_color() == canvas._magnitude_lines[label].get_color()
         for label in canvas._series_labels
