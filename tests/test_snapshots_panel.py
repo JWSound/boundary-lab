@@ -261,3 +261,32 @@ def test_reduce_to_compact_is_offered_only_on_full_snapshots(main_window) -> Non
         ProjectionOptions(2, 2, None, 0, 0, 0, 0, -60, 0),
     )
     assert projection.response is not None and projection.isobar is not None
+
+
+def test_overlay_boxes_beyond_the_fourth_are_disabled(main_window) -> None:
+    panel = main_window.snapshots_panel
+    fake_solve(main_window)
+    for _ in range(5):
+        panel.copy_button.click()
+    entries = main_window.snapshots.snapshots.entries_in_list_order()
+    for entry in entries[1:5]:
+        main_window.snapshots.set_overlay(entry.id, True)
+    capped = panel.item_for(entries[5].id)
+    changes = []
+    panel.tree.itemChanged.connect(lambda item, column: changes.append(column))
+
+    assert not panel.overlay_box_enabled(entries[5].id)
+    assert panel.overlay_box_enabled(entries[4].id)
+    assert capped.toolTip(OVERLAY_COLUMN) == "At most 4 Overlays"
+    panel.tree.setCurrentItem(capped, OVERLAY_COLUMN)
+    QTest.keyClick(panel.tree, Qt.Key.Key_Space)
+    assert changes == []
+    assert capped.checkState(OVERLAY_COLUMN) == Qt.CheckState.Unchecked
+
+    # Its Main box stays clickable, and freeing an Overlay enables the box again.
+    assert capped.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    main_window.snapshots.set_overlay(entries[4].id, False)
+    assert panel.overlay_box_enabled(entries[5].id)
+    panel.tree.setCurrentItem(panel.item_for(entries[5].id), OVERLAY_COLUMN)
+    QTest.keyClick(panel.tree, Qt.Key.Key_Space)
+    assert main_window.snapshots.snapshots.is_overlay(entries[5].id)
