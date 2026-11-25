@@ -20,7 +20,9 @@ from blab.ui.excursion_plot import ExcursionCanvas
 from blab.ui.group_delay_plot import GroupDelayCanvas
 from blab.ui.main_window import MainWindow
 from blab.ui.max_spl_plot import MaxSplCanvas
+from blab.ui.plot_overlays import PlotOverlay
 from blab.ui.plots import ImpedanceCanvas, IsobarCanvas, OnAxisResponseCanvas, PlotAxisLimits, SpinoramaCanvas
+from plot_mouse import press_right
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -57,8 +59,12 @@ def test_hidden_solve_reset_discards_state_and_defers_axes(kind, materialize, mo
         limits = PlotAxisLimits(100, 10000, -30, 10)
         canvas.set_axis_limits(limits)
         previous = canvas._current_plot_state()
-        canvas._hold_active = True
-        canvas._hold_restore_plot = previous
+        if kind != "isobar":
+            canvas.set_overlays([PlotOverlay("Overlay", "dashed", previous)])
+        else:
+            canvas.set_hold_source(lambda: ("Overlay", previous))
+        press_right(canvas)
+        assert canvas.is_holding
         canvas._crosshair_visible = True
         old_artists = [
             artist for axes in canvas.figure.axes for artist in (*axes.lines, *axes.images, *axes.collections)
@@ -71,8 +77,7 @@ def test_hidden_solve_reset_discards_state_and_defers_axes(kind, materialize, mo
         _APP.processEvents()
         assert rebuild.call_count == 0
         assert canvas._current_plot_state() is None
-        assert not canvas._hold_active
-        assert canvas._hold_restore_plot is None
+        assert not canvas.is_holding
         assert not canvas._crosshair_visible
 
         if materialize == "show":
