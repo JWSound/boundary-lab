@@ -22,6 +22,8 @@ class SnapshotsController(QObject):
 
     #: Emitted after any change to the list (entries, names, order, Main, Overlays) or its replacement.
     changed = Signal()
+    #: Emitted when the plots should be redrawn from Main (Main switched, or a solve left no new Latest).
+    main_changed = Signal()
 
     def __init__(self, parent: QObject | None, *, project_payload: Callable[[], dict]) -> None:
         super().__init__(parent)
@@ -35,6 +37,16 @@ class SnapshotsController(QObject):
     @property
     def snapshots(self) -> SnapshotList:
         return self._snapshots
+
+    @property
+    def solve_running(self) -> bool:
+        """Whether a solve is running: its live results, not Main, are on the plots meanwhile."""
+        return self._pending is not None
+
+    @property
+    def displayed_entry(self) -> SnapshotEntry | None:
+        """The entry the plots, observation planes and channel editor show: Main, unless a solve runs."""
+        return None if self.solve_running else self._snapshots.main
 
     @property
     def store(self) -> SnapshotStore:
@@ -66,6 +78,10 @@ class SnapshotsController(QObject):
         """Forget the inputs of a solve that was cancelled, failed or did not finish every frequency."""
         self._pending = None
 
+    def show_main(self) -> None:
+        """Ask for the plots to be redrawn from Main (e.g. after a solve that left no new Latest)."""
+        self.main_changed.emit()
+
     # -- list edits -------------------------------------------------------------
 
     def copy_latest(self) -> SnapshotEntry:
@@ -87,6 +103,21 @@ class SnapshotsController(QObject):
         if self._snapshots.is_overlay(entry_id) == overlay:
             return
         self._edit(lambda: self._snapshots.set_overlay(entry_id, overlay))
+
+    def set_main(self, entry_id: str) -> None:
+        """Make an entry Main; the plots follow unless a solve is running (they then follow its end)."""
+        if self._snapshots.main is self._snapshots.entry(entry_id):
+            return
+        self._edit(lambda: self._snapshots.set_main(entry_id))
+        if not self.solve_running:
+            self.main_changed.emit()
+
+    def set_channel_configs(self, entry_id: str, channels) -> None:
+        """Replace an entry's channel settings (the channel editor on Main)."""
+        content = self._snapshots.entry(entry_id).content
+        if tuple(content.channel_configs) == tuple(channels):
+            return
+        self._edit(lambda: self._snapshots.replace_content(entry_id, content.with_channel_configs(tuple(channels))))
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()

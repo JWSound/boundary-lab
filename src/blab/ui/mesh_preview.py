@@ -230,6 +230,12 @@ class MeshPreview(QWidget):
         viewport_layout = QVBoxLayout(viewport)
         viewport_layout.setContentsMargins(0, 0, 0, 0)
         viewport_layout.addWidget(scene)
+        # Why the observation planes show no field (e.g. Main is a Compact snapshot); hidden when empty.
+        self.observation_plane_message_label = QLabel("")
+        self.observation_plane_message_label.setObjectName("observation_plane_message")
+        self.observation_plane_message_label.setWordWrap(True)
+        self.observation_plane_message_label.hide()
+        viewport_layout.addWidget(self.observation_plane_message_label)
         status_row = QHBoxLayout()
         status_row.setContentsMargins(0, 0, 0, 0)
         self.hover_label = QLabel("")
@@ -330,6 +336,11 @@ class MeshPreview(QWidget):
     def set_observation_plane_results(self, results) -> None:
         if self._observation_editor is not None:
             self._observation_editor.set_field_results(results)
+
+    def set_observation_plane_message(self, message: str | None) -> None:
+        """Show why the observation planes are empty, or hide the note with ``None``."""
+        self.observation_plane_message_label.setText(message or "")
+        self.observation_plane_message_label.setVisible(bool(message))
 
     def set_observation_plane_field_preferences(self, *, cache_size_mb: object, translation_target_fps: object) -> None:
         if self._observation_editor is not None:

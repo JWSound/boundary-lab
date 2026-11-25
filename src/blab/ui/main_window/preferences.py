@@ -229,7 +229,7 @@ class PreferencesMixin:
                 else:
                     if self.live_dataset is not None:
                         self.live_dataset.set_channel_synthesis(
-                            self.channel_configs(),
+                            self.displayed_channel_configs(),
                             flat_target_reference_angle_deg=project.horizontal_normalization_angle,
                         )
                     if self.balloon_window is not None and self.balloon_window.isVisible():

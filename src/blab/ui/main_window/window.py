@@ -56,6 +56,7 @@ from blab.ui.main_window.exports import ExportsMixin
 from blab.ui.main_window.generator_documents import GeneratorDocumentsMixin
 from blab.ui.main_window.geometry_store import GeometryStore
 from blab.ui.main_window.geometry_workflow import GeometryWorkflowController
+from blab.ui.main_window.main_display import MainDisplayMixin
 from blab.ui.main_window.mesh_workflow import MeshWorkflowMixin
 from blab.ui.main_window.observation_planes import ObservationPlaneController
 from blab.ui.main_window.panels import PanelVisibilityMixin
@@ -78,7 +79,6 @@ from blab.ui.max_spl_plot import MaxSplCanvas
 from blab.ui.mesh_assembly import (
     MeshAssemblyService,
 )
-from blab.ui.observation_plane_results import observation_field_results_from_solved_system
 from blab.ui.operation_controllers import (
     GeometryController,
     SolveController,
@@ -115,6 +115,7 @@ class MainWindow(
     ExportsMixin,
     DialogActionsMixin,
     PlotPresenterMixin,
+    MainDisplayMixin,
     QMainWindow,
 ):
     mesh_state_changed = Signal(str)
@@ -305,6 +306,7 @@ class MainWindow(
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
         self.snapshots = SnapshotsController(self, project_payload=lambda: self.project_workflow.project_payload())
+        self.snapshots.main_changed.connect(self._display_main)
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
@@ -393,13 +395,8 @@ class MainWindow(
             preview=self.preview,
             project=self._project_document,
             show_status=self.show_status,
-            field_results=lambda: observation_field_results_from_solved_system(
-                self.solved_system,
-                component_channel_by_id=self.project.component_channel_by_id,
-                channel_configs=self.channel_configs(),
-                flat_target_enabled=self.preferences.normalized_channel_correction,
-                flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
-            ),
+            field_results=self.displayed_field_results,
+            field_message=self.observation_plane_message,
         )
         if self.has_solver_meshes():
             startup("Loading mesh preview...")

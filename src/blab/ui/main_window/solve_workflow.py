@@ -778,12 +778,20 @@ class SolveWorkflowController(QObject):
         self._view.set_workflow_phase(OperationPhase.IDLE)
         session = self._session
         session.finalize_results(status=completion.phase.value)
+        back_to_main = False
         if self._snapshots is not None:
             solved = session.solved_system
             if completion.completed and solved is not None and solved.complete:
                 self._snapshots.finish_solve(session)
             else:
                 self._snapshots.discard_solve()
+                back_to_main = True
+        self._report_finished_solve(completion, session)
+        if back_to_main:
+            # The partial run is dropped: report it, then redraw from Main.
+            self._snapshots.show_main()
+
+    def _report_finished_solve(self, completion: SolveCompletion, session) -> None:
         provider_job_id, self._provider_job_id = self._provider_job_id, None
         if provider_job_id is not None:
             self.provider_solve_finished.emit(provider_job_id, completion, session.solved_system)
