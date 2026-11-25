@@ -173,7 +173,8 @@ class SnapshotStore:
         with Path(path).open("rb") as stream:
             return self.add_stream(stream, Path(path).name)
 
-    def add_stream(self, stream: BinaryIO, name: str) -> StoredFile:
+    def add_stream(self, stream: BinaryIO, name: str, *, expected_sha256: str | None = None) -> StoredFile:
+        """Store a stream's content; with ``expected_sha256`` content of another hash is refused, not stored."""
         self._objects.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         with tempfile.NamedTemporaryFile(dir=self._objects, prefix=".incoming-", delete=False) as output:
@@ -184,6 +185,8 @@ class SnapshotStore:
                     digest.update(chunk)
                     output.write(chunk)
             stored = StoredFile(digest.hexdigest(), Path(name).name)
+            if expected_sha256 is not None and stored.sha256 != expected_sha256:
+                raise ValueError(f"Snapshot file {stored.name!r} does not match its hash.")
             target = self._object(stored.sha256)
             if not target.exists():
                 os.replace(temporary, target)

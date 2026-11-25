@@ -283,3 +283,21 @@ def _large_session():
     large = replace(quantity, values=noise)
     session.solved_system = replace(solved, quantities=solved.quantities | {BEM_BOUNDARY_PRESSURE_ID: large})
     return session
+
+
+def test_a_packaged_file_that_does_not_match_its_hash_is_refused_and_not_stored(tmp_path):
+    _, payload = _project(tmp_path)
+    source_store = SnapshotStore(tmp_path / "source-store")
+    snapshots = SnapshotList()
+    snapshots.set_latest(SnapshotContent.from_session(source_store.capture_inputs(payload), _session(), ()))
+    path = write_package(tmp_path / "design.blab", payload, True, snapshots=snapshots, store=source_store)
+    tampered = tmp_path / "tampered.blab"
+    with ZipFile(path) as original, ZipFile(tampered, "w") as copy:
+        for info in original.infolist():
+            data = original.read(info)
+            copy.writestr(info, b"corrupted" if info.filename.startswith("store/") else data)
+
+    store = SnapshotStore(tmp_path / "store")
+    with pytest.raises(ValueError, match="does not match its hash"):
+        read_project_package(tampered, store=store)
+    assert store.stored_hashes() == frozenset()

@@ -222,8 +222,7 @@ def _read_snapshots(archive, unpack, store):
             for stored in inputs.files():
                 if not store.has(stored.sha256):
                     with archive.open(f"store/{stored.sha256}") as source:
-                        if store.add_stream(source, stored.name).sha256 != stored.sha256:
-                            raise ValueError("Packaged snapshot file does not match its hash.")
+                        store.add_stream(source, stored.name, expected_sha256=stored.sha256)
         return SnapshotContent(inputs, channels, results, bool(raw.get("compact")))
 
     return SnapshotList.from_json(json.loads(archive.read(_SNAPSHOTS_MEMBER)), decode)
