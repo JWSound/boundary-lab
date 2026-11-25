@@ -14,6 +14,7 @@ from blab.snapshots.measurement import (
     create_measurement,
     edit_measurement,
     measurement_file_bytes,
+    measurement_source,
     source_flat_target,
 )
 from blab.ui.measurement_dialog import MEASUREMENT_FILE_FILTER, MeasurementDialog, MeasurementSelection
@@ -52,7 +53,7 @@ class MeasurementsMixin:
             entry = self.snapshots.snapshots.entry(entry_id)
             measurement = entry.content.measurement
             sources = [other for other in self.snapshots.snapshots.entries_in_list_order() if other is not entry]
-            source = next((other for other in sources if other.name == measurement.source_name), None)
+            source = measurement_source(entry, sources)
             initial = MeasurementSelection(
                 entry.id if source is None else source.id,
                 tuple(channel.name for channel in measurement.channels),

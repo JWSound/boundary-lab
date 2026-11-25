@@ -310,3 +310,37 @@ def test_channel_synthesis_with_the_project_angle_leaves_a_measurements_own_flat
 
     assert dataset.channel_configs == quieter and dataset.flat_target_reference_angle_deg == 10.0
     assert solve.channel_configs == quieter and solve.flat_target_reference_angle_deg == 0.0
+
+
+def test_the_projection_plan_uses_the_measurements_own_angle_and_a_raw_copy_only_with_a_flat_target(tmp_path):
+    from blab.measurements.synthesis import measurement_projection
+
+    normalized = _measure(tmp_path / "on", flat_target=True, reference_angle=20.0).results["live_dataset"]
+    plain = _measure(tmp_path / "off", flat_target=False, reference_angle=20.0).results["live_dataset"]
+
+    plan = measurement_projection(normalized, CHANNELS)
+    assert plan.reference_angle_deg == 20.0
+    assert plan.directivity.flat_target_normalization_enabled
+    assert plan.raw is not None and not plan.raw.flat_target_normalization_enabled
+    assert plan.directivity.results is not normalized.results and plan.raw.results is not normalized.results
+    assert measurement_projection(plain, CHANNELS).raw is None
+
+
+def test_a_measurement_finds_its_source_by_name_and_none_once_it_is_gone(tmp_path):
+    from blab.snapshots.measurement import measurement_source
+
+    source = _source()
+    other = SnapshotEntry("Other", EntryKind.SNAPSHOT, WHEN, source.content)
+    measurement = SnapshotEntry("Garage", EntryKind.MEASUREMENT, WHEN, _measure(tmp_path, source=source))
+
+    assert measurement_source(measurement, [other, source, measurement]) is source
+    assert measurement_source(measurement, [other, measurement]) is None
+
+
+def test_a_measurement_feeds_the_directivity_plots_and_names_what_it_lacks_elsewhere():
+    from blab.measurements.plots import feeds_plot, missing_data_message
+
+    for plot_id in ("on_axis_frequency_response", "spinorama", "group_delay", "horizontal_isobar"):
+        assert feeds_plot(plot_id) and missing_data_message("Garage", plot_id) is None
+    assert not feeds_plot("acoustic_impedance")
+    assert missing_data_message("Garage", "max_spl") == "Measurement 'Garage' has no maximum SPL data"

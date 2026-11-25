@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -38,6 +38,13 @@ def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> 
         return source.content.measurement.flat_target
     dataset = source.content.results.get("live_dataset")
     return FlatTarget(getattr(dataset, "flat_target_normalization_enabled", True), reference_angle_deg)
+
+
+def measurement_source(entry: SnapshotEntry, entries: Iterable[SnapshotEntry]) -> SnapshotEntry | None:
+    """The entry the Measurement ``entry`` was made from, by name among ``entries``; None when it is gone."""
+
+    name = entry.content.measurement.source_name
+    return next((other for other in entries if other is not entry and other.name == name), None)
 
 
 def source_channel_configs(source: SnapshotEntry) -> tuple[ChannelConfig, ...]:

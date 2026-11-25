@@ -4,7 +4,7 @@ The resampled complex response per channel and plane takes the place of a solve'
 existing channel synthesis applies the channel settings. A :class:`MeasurementDataset` differs from a solve in
 three ways: voltage is never applied, there is no distance correction, and its flat-target switch and reference
 angle are its own (copied from the source) rather than the project preferences. Flat-target normalization feeds
-only the spinorama and Isobar plots; :func:`measurement_projection_datasets` gives the two datasets for that.
+only the spinorama and Isobar plots; :func:`measurement_projection` gives the datasets for that.
 """
 
 from __future__ import annotations
@@ -128,10 +128,23 @@ def build_measurement_dataset(
     )
 
 
-def measurement_projection_datasets(dataset: MeasurementDataset) -> tuple[MeasurementDataset, MeasurementDataset]:
-    """Independent copies for the ``(spinorama and Isobar, on-axis and group delay)`` projections.
+@dataclass(frozen=True)
+class MeasurementProjection:
+    """What to project for a Measurement, and with which horizontal reference angle.
 
-    The first keeps the Measurement's flat-target setting; the second is never flat-target normalized.
+    ``directivity`` feeds the spinorama and both Isobars with the Measurement's own flat target. ``raw`` feeds
+    the on-axis response and group delay and is never flat-target normalized; it is None when the flat target
+    is off, because ``directivity`` already is raw then.
     """
 
-    return dataset.copied(), dataset.copied(flat_target_enabled=False)
+    reference_angle_deg: float
+    directivity: MeasurementDataset
+    raw: MeasurementDataset | None
+
+
+def measurement_projection(dataset: MeasurementDataset, channels: tuple[ChannelConfig, ...]) -> MeasurementProjection:
+    """Apply ``channels`` and give independent datasets for each projection, at the Measurement's own angle."""
+
+    dataset.set_channel_synthesis(channels)
+    raw = dataset.copied(flat_target_enabled=False) if dataset.flat_target_normalization_enabled else None
+    return MeasurementProjection(dataset.flat_target_reference_angle_deg, dataset.copied(), raw)
