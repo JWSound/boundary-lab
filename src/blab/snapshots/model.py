@@ -277,7 +277,7 @@ class SnapshotList:
         """
 
         if content.measurement is None:
-            raise ValueError("A Measurement entry needs measurement content.")
+            raise ValueError("A Measurement needs measurement content.")
         created_at = created_at or datetime.now()
         entry = SnapshotEntry(
             name or f"Measurement – {created_at:%Y-%m-%d %H:%M}", EntryKind.MEASUREMENT, created_at, content
@@ -529,7 +529,7 @@ class SnapshotList:
         if len(self._overlay_ids) > MAX_OVERLAYS:
             raise ValueError(f"At most {MAX_OVERLAYS} Overlays")
         for entry in entries:
-            if entry.is_measurement != (getattr(entry.content, "measurement", None) is not None):
+            if entry.is_measurement != (entry.content.measurement is not None):
                 raise ValueError(f"Entry {entry.name!r}: only Measurements hold measurement content.")
 
     # Internals
