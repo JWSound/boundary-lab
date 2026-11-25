@@ -150,3 +150,29 @@ def test_the_isobar_dropdown_lists_a_measurement_and_draws_it(main_window, monke
         canvas.entry_selector.setCurrentIndex(1)
         assert canvas._mesh_values_db is not None
         assert canvas._mesh_angles_deg.max() > solve_angles.max(), plot_id
+
+
+def test_spherical_spin_notes_that_a_measurement_uses_the_plane_estimate(main_window, monkeypatch, tmp_path):
+    _show_plots(main_window, monkeypatch, ("spinorama",))
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    spin = main_window.spherical_spin_action
+    spin.setEnabled(True)
+    spin.setChecked(True)
+    spinorama = main_window.spinorama_plot
+    assert spinorama.notice is None
+
+    _tick(main_window, measurement, MAIN_COLUMN)
+
+    note = "Spherical Spin: Measurement 'Garage' uses the horizontal/vertical estimate"
+    assert spinorama.notice == note
+    assert spinorama._plot_state is not None
+    spinorama.draw()
+    assert note in [text.get_text() for text in spinorama.axes.texts]
+
+    spin.setChecked(False)
+    assert spinorama.notice is None
+    spin.setChecked(True)
+    assert spinorama.notice == note
+    _tick(main_window, main_window.snapshots.snapshots.latest, MAIN_COLUMN)
+    assert spinorama.notice is None

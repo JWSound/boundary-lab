@@ -301,6 +301,7 @@ class InteractivePlotCanvas(FigureCanvas):
     def clear_for_solve(self) -> None:
         """Discard current data now, rebuilding hidden axes only when needed."""
         self._empty_message = None
+        self._notice = None
         self._crosshair_visible = False
         self._crosshair_dragging = False
         if self._is_render_visible():

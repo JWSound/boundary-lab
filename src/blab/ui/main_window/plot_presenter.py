@@ -427,10 +427,19 @@ class PlotPresenterMixin:
 
     def _update_spinorama_plot(self, dataset: VisualizationProjection) -> None:
         if dataset.response is None:
+            self.spinorama_plot.set_notice(None)
             self.spinorama_plot.show_empty()
             return
         self.set_spherical_spin_available(dataset.spinorama_spherical is not None)
+        self.spinorama_plot.set_notice(self._spherical_spin_notice())
         self.spinorama_plot.update_curves(self._spinorama_curves_for_projection(dataset))
+
+    def _spherical_spin_notice(self) -> str | None:
+        """Spherical Spin is on but Main is a Measurement: it has no sphere data, only the two planes."""
+        measurement = self.displayed_measurement()
+        if measurement is None or not self.spherical_spin_action.isChecked():
+            return None
+        return f"Spherical Spin: Measurement '{measurement.name}' uses the horizontal/vertical estimate"
 
     def _spinorama_curves_for_projection(self, dataset: VisualizationProjection):
         if self.spherical_spin_action.isChecked() and dataset.spinorama_spherical is not None:
