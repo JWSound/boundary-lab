@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
+
+from blab.config import ChannelConfig
+from blab.snapshots.results import compact_results, copy_results, session_results, store_compiled_meshes
+from blab.snapshots.store import SnapshotStore, StoredInputs
 
 LATEST = "latest"
 SNAPSHOT = "snapshot"
@@ -16,12 +21,49 @@ class SnapshotRuleError(ValueError):
     """An operation would break a Snapshot list rule."""
 
 
-@dataclass
+@dataclass(frozen=True)
 class SnapshotContent:
-    inputs: Any
-    channel_configs: tuple
-    results: dict
+    """What an entry keeps: stored inputs, its own channel settings and its result session.
+
+    ``results`` maps ``result_io.SESSION_FIELDS`` to values. ``inputs`` is a ``StoredInputs`` or ``None``
+    when the inputs are unknown (results saved before Snapshots existed).
+    """
+
+    inputs: StoredInputs | None
+    channel_configs: tuple[ChannelConfig, ...]
+    results: dict[str, Any]
     compact: bool = False
+
+    @classmethod
+    def from_session(
+        cls,
+        inputs: StoredInputs | None,
+        session: Any,
+        channel_configs: tuple[ChannelConfig, ...],
+        *,
+        compact: bool = False,
+        store: SnapshotStore | None = None,
+    ) -> SnapshotContent:
+        """Keep a finished solve session (object or mapping); ``store`` also keeps its compiled meshes."""
+
+        results = session_results(session)
+        if store is not None:
+            results = store_compiled_meshes(results, store)
+        content = cls(inputs, tuple(channel_configs), results)
+        return content.compacted() if compact else content
+
+    def copy(self) -> SnapshotContent:
+        """An independent copy (own live dataset); stored inputs are immutable and shared."""
+
+        return replace(self, results=copy_results(self.results))
+
+    def compacted(self) -> SnapshotContent:
+        """This content without pressure fields. Compact can't become Full again."""
+
+        return self if self.compact else replace(self, results=compact_results(self.results), compact=True)
+
+    def with_channel_configs(self, channel_configs: tuple[ChannelConfig, ...]) -> SnapshotContent:
+        return replace(self, channel_configs=tuple(channel_configs))
 
 
 @dataclass(eq=False)
@@ -246,6 +288,89 @@ class SnapshotList:
             item.previous = False
         else:
             self._items.insert(max(self._first_free_index(), index), item)
+
+    def replace_content(self, entry_id: str, content: SnapshotContent) -> None:
+        """Swap an entry's content, e.g. new channel settings or a Compact reduction."""
+
+        self.entry(entry_id).content = content
+
+    # Persistence
+
+    def to_json(self, encode_content: Callable[[SnapshotEntry], Any]) -> dict[str, Any]:
+        """JSON structure of the list; ``encode_content`` serialises each entry's content."""
+
+        def entry_json(entry: SnapshotEntry) -> dict[str, Any]:
+            return {
+                "id": entry.id,
+                "name": entry.name,
+                "kind": entry.kind,
+                "created_at": entry.created_at.isoformat(),
+                "previous": entry.previous,
+                "content": encode_content(entry),
+            }
+
+        items = [
+            {
+                "group": {
+                    "id": item.id,
+                    "name": item.name,
+                    "folded": item.folded,
+                    "members": [entry_json(entry) for entry in item.members],
+                }
+            }
+            if isinstance(item, SnapshotGroup)
+            else entry_json(item)
+            for item in self._items
+        ]
+        return {
+            "items": items,
+            "main": self._main_id,
+            "overlays": [entry.id for entry in self.overlays_in_list_order()],
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any], decode_content: Callable[[Any], SnapshotContent]) -> SnapshotList:
+        def entry_from(value: dict[str, Any]) -> SnapshotEntry:
+            kind = value["kind"]
+            if kind not in {LATEST, SNAPSHOT}:
+                raise ValueError(f"Unknown Snapshot entry kind {kind!r}.")
+            return SnapshotEntry(
+                str(value["name"]),
+                kind,
+                datetime.fromisoformat(value["created_at"]),
+                decode_content(value["content"]),
+                previous=bool(value.get("previous", False)),
+                id=str(value["id"]),
+            )
+
+        snapshots = cls()
+        for value in raw.get("items", []):
+            if "group" in value:
+                group_raw = value["group"]
+                group = SnapshotGroup(str(group_raw["name"]), bool(group_raw.get("folded")), str(group_raw["id"]))
+                group._members.extend(entry_from(member) for member in group_raw.get("members", []))
+                snapshots._items.append(group)
+            else:
+                snapshots._items.append(entry_from(value))
+        snapshots._main_id = raw.get("main")
+        snapshots._overlay_ids = set(raw.get("overlays", []))
+        snapshots._validate()
+        return snapshots
+
+    def _validate(self) -> None:
+        entries = self.entries_in_list_order()
+        ids = [entry.id for entry in entries]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Snapshot ids must be unique.")
+        latest = [entry for entry in entries if entry.is_latest]
+        if latest and (len(latest) > 1 or self.latest is not latest[0]):
+            raise ValueError("Latest must be the first entry and outside groups.")
+        if entries and self._main_id not in ids:
+            raise ValueError("A Snapshot list needs one Main entry.")
+        if not self._overlay_ids <= set(ids) or self._main_id in self._overlay_ids:
+            raise ValueError("Overlays must be listed entries other than Main.")
+        if len(self._overlay_ids) > MAX_OVERLAYS:
+            raise ValueError(f"At most {MAX_OVERLAYS} Overlays")
 
     # Internals
 

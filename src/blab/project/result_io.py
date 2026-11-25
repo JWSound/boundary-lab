@@ -1,5 +1,6 @@
 """Lossless result-session storage. Only explicitly supported data records can be constructed."""
 
+import hashlib
 import json
 from dataclasses import fields
 from pathlib import Path
@@ -56,17 +57,25 @@ SESSION_FIELDS = (
 )
 
 
-def write_session(archive, session, pack):
-    index = 0
+def write_session(archive, session, pack, *, member="results.json", names=SESSION_FIELDS, arrays=None):
+    """Write ``names`` of ``session`` (object or mapping) as ``member``.
+
+    Arrays are stored once per content in ``arrays/<sha256>.npy``; pass one ``arrays`` dict to several calls
+    on the same archive to share arrays between sessions.
+    """
+
+    arrays = {} if arrays is None else arrays
 
     def encode(value):
-        nonlocal index
         if isinstance(value, np.ndarray):
-            member = f"arrays/{index}.npy"
-            index += 1
-            with archive.open(member, "w", force_zip64=True) as stream:
-                np.lib.format.write_array(stream, value, allow_pickle=False)
-            return {"array": member}
+            digest = hashlib.sha256(f"{value.dtype.str}{value.shape}".encode())
+            digest.update(np.ascontiguousarray(value).data)
+            key = digest.hexdigest()
+            if key not in arrays:
+                arrays[key] = f"arrays/{key}.npy"
+                with archive.open(arrays[key], "w", force_zip64=True) as stream:
+                    np.lib.format.write_array(stream, value, allow_pickle=False)
+            return {"array": arrays[key]}
         if isinstance(value, np.generic):
             return encode(value.item())
         if isinstance(value, CompiledPhysicalSystem):
@@ -88,10 +97,11 @@ def write_session(archive, session, pack):
             return [encode(v) for v in value]
         return value
 
-    archive.writestr("results.json", json.dumps({k: encode(getattr(session, k)) for k in SESSION_FIELDS}))
+    get = session.get if isinstance(session, dict) else lambda name: getattr(session, name)
+    archive.writestr(member, json.dumps({k: encode(get(k)) for k in names}))
 
 
-def read_session(archive, unpack):
+def read_session(archive, unpack, *, member="results.json", names=SESSION_FIELDS):
     def decode(value):
         if isinstance(value, list):
             return [decode(item) for item in value]
@@ -114,5 +124,5 @@ def read_session(archive, unpack):
             return frozenset(map(decode, value["frozenset"]))
         return _RECORDS[value["record"]](**{k: decode(v) for k, v in value["fields"].items()})
 
-    raw = json.loads(archive.read("results.json"))
-    return {k: decode(raw[k]) for k in SESSION_FIELDS}
+    raw = json.loads(archive.read(member))
+    return {k: decode(raw[k]) for k in names}

@@ -1,0 +1,189 @@
+"""Version-2 project packages carry the Snapshot list and its store."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import numpy as np
+import pytest
+
+from blab.config import ChannelConfig, CrossoverConfig
+from blab.live import LiveSolveDataset
+from blab.project.io import PROJECT_SCHEMA_VERSION
+from blab.project.package import read_package, read_project_package, write_package
+from blab.project.result_io import SESSION_FIELDS, write_session
+from blab.snapshots import SnapshotContent, SnapshotList
+from blab.snapshots.store import SnapshotStore
+from blab.solve_results.model import (
+    BEM_BOUNDARY_DOMAIN_ID,
+    BEM_BOUNDARY_PRESSURE_ID,
+    HORIZONTAL_POLAR_PRESSURE_ID,
+    ResultDomain,
+    SolvedQuantity,
+    SolvedSystem,
+    SolveProvenance,
+)
+from blab.solvers.base import FrequencyResult
+
+
+def _session(scale=1.0):
+    live = LiveSolveDataset(np.array([0.0, 90.0]), channel_configs=(ChannelConfig("main"),))
+    basis = np.array([[1 + 2j, -2j]], dtype=np.complex64) * scale
+    live.add(
+        FrequencyResult(
+            200.0,
+            np.zeros(2),
+            np.zeros(2),
+            np.zeros((1, 2)),
+            channel_names=np.array(["main"]),
+            horizontal_pressure=basis,
+            vertical_pressure=basis,
+        )
+    )
+    mask = np.array([True])
+    quantities = {
+        HORIZONTAL_POLAR_PRESSURE_ID: SolvedQuantity(
+            HORIZONTAL_POLAR_PRESSURE_ID, "pressure", "Pa", ("frequency", "angle"), basis, None, {}, mask
+        ),
+        BEM_BOUNDARY_PRESSURE_ID: SolvedQuantity(
+            BEM_BOUNDARY_PRESSURE_ID,
+            "pressure",
+            "Pa",
+            ("frequency", "node"),
+            np.ones((1, 5), dtype=np.complex128) * scale,
+            BEM_BOUNDARY_DOMAIN_ID,
+            {},
+            mask,
+        ),
+    }
+    domains = {
+        BEM_BOUNDARY_DOMAIN_ID: ResultDomain(BEM_BOUNDARY_DOMAIN_ID, "mesh", ("node",), {"xyz": np.ones((5, 3))})
+    }
+    solved = SolvedSystem(
+        f"run-{scale}",
+        SolveProvenance("beat_cpu", "exterior_bem"),
+        np.array([200.0]),
+        ("port",),
+        domains,
+        quantities,
+        mask,
+        ({},),
+        "complete",
+    )
+    return SimpleNamespace(**{name: None for name in SESSION_FIELDS} | {"live_dataset": live, "solved_system": solved})
+
+
+def _project(tmp_path):
+    mesh = tmp_path / "design.msh"
+    mesh.write_bytes(b"mesh v1")
+    return mesh, {"schema_version": PROJECT_SCHEMA_VERSION, "imported_meshes": [{"source_file": str(mesh)}]}
+
+
+def test_full_and_compact_entries_round_trip_through_a_version_2_package(tmp_path):
+    mesh, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    crossover = ChannelConfig("main", level_db=-4.0, hpf=CrossoverConfig("highpass", "butterworth", 2, 80.0))
+    inputs = store.capture_inputs(payload)
+    snapshots = SnapshotList()
+    latest = snapshots.set_latest(SnapshotContent.from_session(inputs, _session(1.0), (ChannelConfig("main"),)))
+    mesh.write_bytes(b"mesh v2")
+    full = snapshots.add_snapshot(
+        SnapshotContent.from_session(store.capture_inputs(payload), _session(2.0), (crossover,)), name="Full one"
+    )
+    compact = snapshots.add_snapshot(latest.content.copy().compacted(), name="Compact one")
+    group = snapshots.create_group("Group", [compact.id])
+    snapshots.set_group_folded(group.id, True)
+    snapshots.set_main(full.id)
+    snapshots.set_overlay(compact.id, True)
+    snapshots.set_overlay(latest.id, True)
+    path = tmp_path / "design.blab"
+
+    write_package(path, payload, True, snapshots=snapshots, store=store)
+    mesh.unlink()
+
+    with ZipFile(path) as archive:
+        assert json.loads(archive.read("manifest.json"))["version"] == 2
+    loaded_store = SnapshotStore(tmp_path / "loaded-store")
+    loaded = read_project_package(path, store=loaded_store)
+    restored = loaded.snapshots
+    assert loaded.include_results
+    assert [entry.name for entry in restored.entries_in_list_order()] == [latest.name, "Compact one", "Full one"]
+    r_latest, r_compact, r_full = restored.entries_in_list_order()
+    assert r_latest.is_latest and restored.main is r_full
+    assert restored.overlays_in_list_order() == (r_latest, r_compact)
+    r_group = restored.group_of(r_compact.id)
+    assert r_group.name == "Group" and r_group.folded
+    assert r_full.content.channel_configs == (crossover,)
+    assert not r_full.content.compact and r_compact.content.compact
+    assert BEM_BOUNDARY_PRESSURE_ID in r_full.content.results["solved_system"].quantities
+    compact_solved = r_compact.content.results["solved_system"]
+    assert set(compact_solved.quantities) == {HORIZONTAL_POLAR_PRESSURE_ID}
+    assert BEM_BOUNDARY_DOMAIN_ID not in compact_solved.domains
+    np.testing.assert_array_equal(
+        r_compact.content.results["live_dataset"].results[200.0].horizontal_pressure,
+        latest.content.results["live_dataset"].results[200.0].horizontal_pressure,
+    )
+    np.testing.assert_array_equal(
+        r_full.content.results["solved_system"].quantities[BEM_BOUNDARY_PRESSURE_ID].values, np.full((1, 5), 2.0)
+    )
+    for entry, expected in ((r_latest, b"mesh v1"), (r_full, b"mesh v2"), (r_compact, b"mesh v1")):
+        materialized = loaded_store.materialize(entry.content.inputs)
+        assert Path(materialized["imported_meshes"][0]["source_file"]).read_bytes() == expected
+    assert len(loaded_store.stored_hashes()) == 2
+
+
+def test_existing_callers_read_latest_results_from_a_version_2_package(tmp_path):
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots = SnapshotList()
+    snapshots.set_latest(SnapshotContent.from_session(store.capture_inputs(payload), _session(3.0), ()))
+    path = write_package(tmp_path / "design.blab", payload, True, snapshots=snapshots, store=store)
+    _, include, session = read_package(path, with_results=True)
+    assert include and session["solved_system"].run_id == "run-3.0"
+
+
+def test_a_version_1_package_loads_its_results_as_latest(tmp_path):
+    mesh, payload = _project(tmp_path)
+    path = tmp_path / "old.blab"
+    project = dict(payload, imported_meshes=[{"source_file": "assets/0/design.msh"}])
+    project["channel_config_by_name"] = {"main": {"level_db": -2.0}}
+    with ZipFile(path, "w") as archive:
+        archive.write(mesh, "assets/0/design.msh")
+        archive.writestr("project.json", json.dumps(project))
+        archive.writestr(
+            "manifest.json", json.dumps({"format": "boundary-lab-project", "version": 1, "include_results": True})
+        )
+        write_session(archive, _session(1.0), lambda name: name)
+    store = SnapshotStore(tmp_path / "store")
+    loaded = read_project_package(path, store=store)
+    (latest,) = loaded.snapshots.entries_in_list_order()
+    assert latest.is_latest and loaded.snapshots.main is latest
+    assert latest.content.results["solved_system"].run_id == "run-1.0"
+    assert latest.content.channel_configs[0].level_db == -2.0
+    materialized = store.materialize(latest.content.inputs)
+    assert Path(materialized["imported_meshes"][0]["source_file"]).read_bytes() == b"mesh v1"
+
+
+def test_a_package_saved_without_results_has_an_empty_list(tmp_path):
+    _, payload = _project(tmp_path)
+    path = write_package(tmp_path / "plain.blab", payload, False)
+    loaded = read_project_package(path, store=SnapshotStore(tmp_path / "store"))
+    assert loaded.snapshots.entries_in_list_order() == ()
+
+
+def test_unknown_package_versions_are_refused(tmp_path):
+    path = tmp_path / "future.blab"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("project.json", "{}")
+        archive.writestr("manifest.json", json.dumps({"format": "boundary-lab-project", "version": 3}))
+    with pytest.raises(ValueError, match="Unsupported Boundary Lab package version"):
+        read_package(path)
+
+
+def test_a_copied_entry_resynthesizes_channels_independently():
+    original = SnapshotContent.from_session(None, _session(), (ChannelConfig("main"),))
+    copied = original.copy()
+    copied.results["live_dataset"].set_channel_synthesis((ChannelConfig("main", level_db=-6.0),))
+    assert original.results["live_dataset"].channel_configs == (ChannelConfig("main"),)
+    assert copied.compacted().compact and copied.compacted().compacted().compact
