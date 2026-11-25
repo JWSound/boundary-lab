@@ -56,7 +56,9 @@ def _restore(window, monkeypatch, entry, *, confirm: bool = True) -> list[str]:
 
     monkeypatch.setattr(window, "confirm", answer)
     panel = window.snapshots_panel
-    panel.tree.setCurrentItem(panel.item_for(entry.id))
+    row = panel.item_for(entry.id)
+    panel.tree.setCurrentItem(row)
+    assert panel.restore_action in panel.context_menu_actions(row)
     assert panel.restore_action.isEnabled()
     panel.restore_action.trigger()
     return questions

@@ -2,6 +2,7 @@
 
 from blab.snapshots.model import (
     MAX_OVERLAYS,
+    OVERLAY_LINE_TYPES,
     SnapshotContent,
     SnapshotEntry,
     SnapshotGroup,
@@ -18,6 +19,7 @@ from blab.snapshots.store import (
 
 __all__ = [
     "MAX_OVERLAYS",
+    "OVERLAY_LINE_TYPES",
     "RESTORED_INPUT_KEYS",
     "SnapshotContent",
     "SnapshotEntry",
