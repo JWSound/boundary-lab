@@ -168,6 +168,8 @@ class SnapshotsController(QObject):
         if entry.content.compact:
             return
         self._edit(lambda: self._snapshots.replace_content(entry_id, entry.content.compacted()))
+        if self.displayed_entry is entry:
+            self.main_changed.emit()
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()

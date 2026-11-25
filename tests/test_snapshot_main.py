@@ -204,3 +204,13 @@ def test_observation_planes_show_a_full_main_and_explain_a_compact_one(main_wind
     assert preview.observation_plane_message is None
     assert preview.observation_plane_results.run_id == latest.content.results["solved_system"].run_id
 
+
+def test_reducing_main_to_compact_empties_the_observation_planes(main_window) -> None:
+    snapshot, _latest = _snapshot_then_newer_latest(main_window)
+    _tick_main(main_window, snapshot)
+    assert main_window.preview.observation_plane_message is None
+
+    main_window.snapshots.reduce_to_compact(snapshot.id)
+
+    assert main_window.preview.observation_plane_message.startswith(f"Main '{snapshot.name}' is a Compact snapshot")
+    assert main_window.solved_system.quantities.keys() == snapshot.content.results["solved_system"].quantities.keys()
