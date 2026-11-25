@@ -1,15 +1,35 @@
-"""Version-one ZIP project container with a JSON document and optional numerical results."""
+"""ZIP project container with a JSON document, optional results and the Snapshot list.
+
+Version 2 adds ``snapshots.json`` (the Snapshot list), one result session per entry under
+``snapshots/<n>/results.json`` and the snapshot store's files as ``store/<sha256>``. Version 1 packages
+(``results.json``) load their results as Latest.
+"""
 
 import copy
 import json
 import os
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
+
+PACKAGE_FORMAT = "boundary-lab-project"
+PACKAGE_VERSION = 2
+_READABLE_VERSIONS = (1, 2)
+_SNAPSHOTS_MEMBER = "snapshots.json"
+_CHANNELS_FIELD = "channel_configs"
 
 # Readers return ordinary filesystem paths to existing mesh consumers.
 _workspace = None
+
+
+@dataclass
+class ProjectPackage:
+    payload: dict[str, Any]
+    include_results: bool
+    snapshots: Any  # blab.snapshots.SnapshotList
 
 
 def _asset_fields(project):
@@ -25,10 +45,18 @@ def _asset_fields(project):
                 yield mesh, ("mesh_path",)
 
 
-def write_package(path, payload, include_results=True, session=None):
+def write_package(path, payload, include_results=True, session=None, *, snapshots=None, store=None):
+    """Write a version-2 package.
+
+    With results, ``snapshots`` (a ``SnapshotList`` whose stored inputs live in ``store``) is saved whole;
+    without it, ``session`` is saved as Latest with unknown inputs.
+    """
+
     project = copy.deepcopy(payload)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if include_results and snapshots is None and session is not None:
+        snapshots = _latest_only(session, payload, inputs=None)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -53,19 +81,80 @@ def write_package(path, payload, include_results=True, session=None):
             archive.writestr("project.json", json.dumps(project, ensure_ascii=False))
             archive.writestr(
                 "manifest.json",
-                json.dumps({"format": "boundary-lab-project", "version": 1, "include_results": include_results}),
+                json.dumps({"format": PACKAGE_FORMAT, "version": PACKAGE_VERSION, "include_results": include_results}),
             )
-            if include_results and session is not None:
-                from blab.project.result_io import write_session
-
-                write_session(archive, session, pack)
+            if include_results and snapshots is not None:
+                _write_snapshots(archive, snapshots, store, pack)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return path
 
 
+def _latest_only(results, payload, *, inputs):
+    from blab.channel_synthesis import channel_configs_from_payload
+    from blab.snapshots import SnapshotContent, SnapshotList
+
+    snapshots = SnapshotList()
+    channels = channel_configs_from_payload(payload.get("channel_config_by_name"))
+    snapshots.set_latest(SnapshotContent.from_session(inputs, results, channels))
+    return snapshots
+
+
+def _write_snapshots(archive, snapshots, store, pack):
+    from blab.project.result_io import SESSION_FIELDS, write_session
+
+    arrays = {}
+    blobs = set()
+    members = []
+
+    def encode(entry):
+        content = entry.content
+        member = f"snapshots/{len(members)}/results.json"
+        members.append(member)
+        session = dict(content.results) | {_CHANNELS_FIELD: tuple(content.channel_configs)}
+        write_session(archive, session, pack, member=member, names=(*SESSION_FIELDS, _CHANNELS_FIELD), arrays=arrays)
+        if content.inputs is not None:
+            for stored in content.inputs.files():
+                if stored.sha256 not in blobs:
+                    if store is None:
+                        raise ValueError("Saving Snapshot inputs needs their snapshot store.")
+                    archive.write(store.object_path(stored.sha256), f"store/{stored.sha256}")
+                    blobs.add(stored.sha256)
+        inputs = None if content.inputs is None else content.inputs.payload
+        return {"compact": content.compact, "inputs": inputs, "results": member}
+
+    archive.writestr(_SNAPSHOTS_MEMBER, json.dumps(snapshots.to_json(encode), ensure_ascii=False))
+
+
 def read_package(path, *, with_results=False, asset_parent=None):
+    """Read ``(payload, include_results, results)``; ``results`` are Latest's session fields or ``None``."""
+
+    package = _read(path, asset_parent=asset_parent, with_results=with_results, store=None)
+    latest = package.snapshots.latest if package.snapshots is not None else None
+    session = None
+    if latest is not None:
+        from blab.project.result_io import SESSION_FIELDS
+
+        session = {name: latest.content.results.get(name) for name in SESSION_FIELDS}
+    return package.payload, package.include_results, session
+
+
+def read_project_package(path, *, store, asset_parent=None) -> ProjectPackage:
+    """Read a package with its Snapshot list; stored inputs are added to ``store``.
+
+    A version-1 package's results become Latest, with the package's own inputs captured as its inputs.
+    """
+
+    package = _read(path, asset_parent=asset_parent, with_results=True, store=store)
+    if package.snapshots is None:
+        from blab.snapshots import SnapshotList
+
+        package.snapshots = SnapshotList()
+    return package
+
+
+def _read(path, *, asset_parent, with_results, store):
     from blab.project.io import migrate_project_payload, resolve_project_paths
 
     global _workspace
@@ -77,7 +166,8 @@ def read_package(path, *, with_results=False, asset_parent=None):
     try:
         with ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-            if (manifest.get("format"), manifest.get("version")) != ("boundary-lab-project", 1):
+            version = manifest.get("version")
+            if manifest.get("format") != PACKAGE_FORMAT or version not in _READABLE_VERSIONS:
                 raise ValueError("Unsupported Boundary Lab package version.")
             project = migrate_project_payload(json.loads(archive.read("project.json")))
 
@@ -97,12 +187,39 @@ def read_package(path, *, with_results=False, asset_parent=None):
                 for key in keys:
                     if record.get(key):
                         record[key] = unpack(record[key])
-            session = None
-            if with_results and "results.json" in archive.namelist():
-                from blab.project.result_io import read_session
+            payload = resolve_project_paths(project, root)
+            snapshots = None
+            if with_results:
+                names = archive.namelist()
+                if _SNAPSHOTS_MEMBER in names:
+                    snapshots = _read_snapshots(archive, unpack, store)
+                elif "results.json" in names:
+                    from blab.project.result_io import read_session
 
-                session = read_session(archive, unpack)
-            return resolve_project_paths(project, root), manifest["include_results"], session
+                    inputs = store.capture_inputs(payload) if store is not None else None
+                    snapshots = _latest_only(read_session(archive, unpack), payload, inputs=inputs)
+            return ProjectPackage(payload, manifest["include_results"], snapshots)
     except Exception:
         shutil.rmtree(root)
         raise
+
+
+def _read_snapshots(archive, unpack, store):
+    from blab.project.result_io import SESSION_FIELDS, read_session
+    from blab.snapshots import SnapshotContent, SnapshotList
+    from blab.snapshots.store import StoredInputs
+
+    def decode(raw):
+        results = read_session(archive, unpack, member=raw["results"], names=(*SESSION_FIELDS, _CHANNELS_FIELD))
+        channels = tuple(results.pop(_CHANNELS_FIELD) or ())
+        inputs = None
+        if raw.get("inputs") is not None and store is not None:
+            inputs = StoredInputs(raw["inputs"])
+            for stored in inputs.files():
+                if not store.has(stored.sha256):
+                    with archive.open(f"store/{stored.sha256}") as source:
+                        if store.add_stream(source, stored.name).sha256 != stored.sha256:
+                            raise ValueError("Packaged snapshot file does not match its hash.")
+        return SnapshotContent(inputs, channels, results, bool(raw.get("compact")))
+
+    return SnapshotList.from_json(json.loads(archive.read(_SNAPSHOTS_MEMBER)), decode)

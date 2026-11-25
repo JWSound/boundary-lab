@@ -1,0 +1,391 @@
+"""The Snapshot list: Latest, Snapshots, Snapshot groups, Main and Overlays."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any
+
+from blab.config import ChannelConfig
+from blab.snapshots.results import compact_results, copy_results, session_results, store_compiled_meshes
+from blab.snapshots.store import SnapshotStore, StoredInputs
+
+LATEST = "latest"
+SNAPSHOT = "snapshot"
+MAX_OVERLAYS = 4
+
+
+class SnapshotRuleError(ValueError):
+    """An operation would break a Snapshot list rule."""
+
+
+@dataclass(frozen=True)
+class SnapshotContent:
+    """What an entry keeps: stored inputs, its own channel settings and its result session.
+
+    ``results`` maps ``result_io.SESSION_FIELDS`` to values. ``inputs`` is a ``StoredInputs`` or ``None``
+    when the inputs are unknown (results saved before Snapshots existed).
+    """
+
+    inputs: StoredInputs | None
+    channel_configs: tuple[ChannelConfig, ...]
+    results: dict[str, Any]
+    compact: bool = False
+
+    @classmethod
+    def from_session(
+        cls,
+        inputs: StoredInputs | None,
+        session: Any,
+        channel_configs: tuple[ChannelConfig, ...],
+        *,
+        compact: bool = False,
+        store: SnapshotStore | None = None,
+    ) -> SnapshotContent:
+        """Keep a finished solve session (object or mapping); ``store`` also keeps its compiled meshes."""
+
+        results = session_results(session)
+        if store is not None:
+            results = store_compiled_meshes(results, store)
+        content = cls(inputs, tuple(channel_configs), results)
+        return content.compacted() if compact else content
+
+    def copy(self) -> SnapshotContent:
+        """An independent copy (own live dataset); stored inputs are immutable and shared."""
+
+        return replace(self, results=copy_results(self.results))
+
+    def compacted(self) -> SnapshotContent:
+        """This content without pressure fields. Compact can't become Full again."""
+
+        return self if self.compact else replace(self, results=compact_results(self.results), compact=True)
+
+    def with_channel_configs(self, channel_configs: tuple[ChannelConfig, ...]) -> SnapshotContent:
+        return replace(self, channel_configs=tuple(channel_configs))
+
+
+@dataclass(eq=False)
+class SnapshotEntry:
+    name: str
+    kind: str
+    created_at: datetime
+    content: SnapshotContent
+    previous: bool = False
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @property
+    def is_latest(self) -> bool:
+        return self.kind == LATEST
+
+
+@dataclass(eq=False)
+class SnapshotGroup:
+    """A named, foldable folder of Snapshots, one level deep; never Main or an Overlay."""
+
+    name: str
+    folded: bool = False
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    _members: list[SnapshotEntry] = field(default_factory=list, repr=False)
+
+    @property
+    def members(self) -> tuple[SnapshotEntry, ...]:
+        return tuple(self._members)
+
+
+Item = SnapshotEntry | SnapshotGroup
+
+
+class SnapshotList:
+    """Ordered Snapshot list enforcing the list rules.
+
+    Latest is always first and never in a group; new Snapshots go directly below it. Exactly one entry
+    is Main once any exists; Main is never an Overlay and can't be deleted; at most four Overlays.
+    """
+
+    def __init__(self) -> None:
+        self._items: list[Item] = []
+        self._main_id: str | None = None
+        self._overlay_ids: set[str] = set()
+
+    # Queries
+
+    @property
+    def main(self) -> SnapshotEntry | None:
+        return next((entry for entry in self.entries_in_list_order() if entry.id == self._main_id), None)
+
+    @property
+    def latest(self) -> SnapshotEntry | None:
+        first = self._items[0] if self._items else None
+        return first if isinstance(first, SnapshotEntry) and first.is_latest else None
+
+    def items(self) -> tuple[Item, ...]:
+        """Top-level rows: entries and groups, Latest first."""
+
+        return tuple(self._items)
+
+    def entries_in_list_order(self) -> tuple[SnapshotEntry, ...]:
+        """Every entry in list order, groups counted as unfolded."""
+
+        entries: list[SnapshotEntry] = []
+        for item in self._items:
+            entries.extend(item.members if isinstance(item, SnapshotGroup) else (item,))
+        return tuple(entries)
+
+    def entry(self, entry_id: str) -> SnapshotEntry:
+        for entry in self.entries_in_list_order():
+            if entry.id == entry_id:
+                return entry
+        raise KeyError(entry_id)
+
+    def group(self, group_id: str) -> SnapshotGroup:
+        for item in self._items:
+            if isinstance(item, SnapshotGroup) and item.id == group_id:
+                return item
+        raise KeyError(group_id)
+
+    def group_of(self, entry_id: str) -> SnapshotGroup | None:
+        for item in self._items:
+            if isinstance(item, SnapshotGroup) and any(member.id == entry_id for member in item.members):
+                return item
+        return None
+
+    def is_overlay(self, entry_id: str) -> bool:
+        return entry_id in self._overlay_ids
+
+    def can_add_overlay(self) -> bool:
+        return len(self._overlay_ids) < MAX_OVERLAYS
+
+    def overlays_in_list_order(self) -> tuple[SnapshotEntry, ...]:
+        """Overlays in list order with groups counted as unfolded; this order assigns line types."""
+
+        return tuple(entry for entry in self.entries_in_list_order() if entry.id in self._overlay_ids)
+
+    # Entries
+
+    def set_latest(self, content: SnapshotContent, *, created_at: datetime | None = None) -> SnapshotEntry:
+        """Replace Latest with a new solve; it goes first and becomes Main."""
+
+        created_at = created_at or datetime.now()
+        entry = SnapshotEntry(f"Latest ({created_at:%Y-%m-%d} – {created_at:%H:%M})", LATEST, created_at, content)
+        if self.latest is not None:
+            self._overlay_ids.discard(self._items.pop(0).id)
+        self._items.insert(0, entry)
+        self._main_id = entry.id
+        return entry
+
+    def add_snapshot(
+        self,
+        content: SnapshotContent,
+        *,
+        name: str | None = None,
+        created_at: datetime | None = None,
+        previous: bool = False,
+    ) -> SnapshotEntry:
+        """Add a Snapshot directly below Latest; the first entry of an empty list becomes Main."""
+
+        created_at = created_at or datetime.now()
+        entry = SnapshotEntry(
+            name or f"Snapshot – {created_at:%Y-%m-%d %H:%M}", SNAPSHOT, created_at, content, previous=previous
+        )
+        self._items.insert(self._first_free_index(), entry)
+        if self._main_id is None:
+            self._main_id = entry.id
+        return entry
+
+    def rename(self, entry_id: str, name: str) -> None:
+        entry = self.entry(entry_id)
+        if entry.is_latest:
+            raise SnapshotRuleError("Latest can't be renamed.")
+        entry.name = name
+        entry.previous = False
+
+    def delete(self, entry_id: str) -> None:
+        entry = self.entry(entry_id)
+        if entry.is_latest:
+            raise SnapshotRuleError("Latest can't be deleted.")
+        if entry.id == self._main_id:
+            raise SnapshotRuleError("Main can't be deleted.")
+        self._detach(entry)
+        self._overlay_ids.discard(entry.id)
+
+    def set_main(self, entry_id: str) -> None:
+        """Make an entry Main; an Overlay loses its Overlay tick."""
+
+        entry = self.entry(entry_id)
+        self._main_id = entry.id
+        self._overlay_ids.discard(entry.id)
+        entry.previous = False
+
+    def set_overlay(self, entry_id: str, overlay: bool) -> None:
+        entry = self.entry(entry_id)
+        if not overlay:
+            self._overlay_ids.discard(entry.id)
+            return
+        if entry.id in self._overlay_ids:
+            return
+        if entry.id == self._main_id:
+            raise SnapshotRuleError("Main can't be an Overlay.")
+        if not self.can_add_overlay():
+            raise SnapshotRuleError(f"At most {MAX_OVERLAYS} Overlays")
+        self._overlay_ids.add(entry.id)
+
+    # Groups and order
+
+    def create_group(self, name: str, entry_ids=()) -> SnapshotGroup:
+        """Group entries (kept in list order) at the place of the first one, or directly below Latest."""
+
+        wanted = set(entry_ids)
+        members = [entry for entry in self.entries_in_list_order() if entry.id in wanted]
+        if len(members) != len(wanted):
+            raise KeyError(sorted(wanted - {entry.id for entry in members}))
+        if any(entry.is_latest for entry in members):
+            raise SnapshotRuleError("Latest can't be grouped.")
+        group = SnapshotGroup(name)
+        index = self._first_free_index()
+        if members:
+            anchor = self._items.index(self._top_level_item(members[0]))
+            index = anchor - sum(1 for item in self._items[:anchor] if item in members)
+        for entry in members:
+            self._detach(entry)
+            entry.previous = False
+        self._items.insert(index, group)
+        group._members.extend(members)
+        return group
+
+    def rename_group(self, group_id: str, name: str) -> None:
+        self.group(group_id).name = name
+
+    def set_group_folded(self, group_id: str, folded: bool) -> None:
+        self.group(group_id).folded = folded
+
+    def ungroup(self, group_id: str) -> None:
+        """Dissolve a group; its Snapshots take its place. Groups are never deleted with their contents."""
+
+        group = self.group(group_id)
+        index = self._items.index(group)
+        self._items[index : index + 1] = group.members
+
+    def move(self, item_id: str, index: int, *, group_id: str | None = None) -> None:
+        """Move an entry or group to ``index`` at the top level or inside ``group_id``.
+
+        ``index`` counts positions after the item has been taken out; nothing goes above Latest.
+        """
+
+        item = self._find_item(item_id)
+        if isinstance(item, SnapshotEntry) and item.is_latest:
+            raise SnapshotRuleError("Latest is always first.")
+        target = self.group(group_id) if group_id is not None else None
+        if target is not None and isinstance(item, SnapshotGroup):
+            raise SnapshotRuleError("Snapshot groups can't be nested.")
+        if isinstance(item, SnapshotEntry):
+            self._detach(item)
+        else:
+            self._items.remove(item)
+        if target is not None:
+            target._members.insert(max(0, index), item)
+            item.previous = False
+        else:
+            self._items.insert(max(self._first_free_index(), index), item)
+
+    def replace_content(self, entry_id: str, content: SnapshotContent) -> None:
+        """Swap an entry's content, e.g. new channel settings or a Compact reduction."""
+
+        self.entry(entry_id).content = content
+
+    # Persistence
+
+    def to_json(self, encode_content: Callable[[SnapshotEntry], Any]) -> dict[str, Any]:
+        """JSON structure of the list; ``encode_content`` serialises each entry's content."""
+
+        def entry_json(entry: SnapshotEntry) -> dict[str, Any]:
+            return {
+                "id": entry.id,
+                "name": entry.name,
+                "kind": entry.kind,
+                "created_at": entry.created_at.isoformat(),
+                "previous": entry.previous,
+                "content": encode_content(entry),
+            }
+
+        items = [
+            {
+                "group": {
+                    "id": item.id,
+                    "name": item.name,
+                    "folded": item.folded,
+                    "members": [entry_json(entry) for entry in item.members],
+                }
+            }
+            if isinstance(item, SnapshotGroup)
+            else entry_json(item)
+            for item in self._items
+        ]
+        return {
+            "items": items,
+            "main": self._main_id,
+            "overlays": [entry.id for entry in self.overlays_in_list_order()],
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any], decode_content: Callable[[Any], SnapshotContent]) -> SnapshotList:
+        def entry_from(value: dict[str, Any]) -> SnapshotEntry:
+            kind = value["kind"]
+            if kind not in {LATEST, SNAPSHOT}:
+                raise ValueError(f"Unknown Snapshot entry kind {kind!r}.")
+            return SnapshotEntry(
+                str(value["name"]),
+                kind,
+                datetime.fromisoformat(value["created_at"]),
+                decode_content(value["content"]),
+                previous=bool(value.get("previous", False)),
+                id=str(value["id"]),
+            )
+
+        snapshots = cls()
+        for value in raw.get("items", []):
+            if "group" in value:
+                group_raw = value["group"]
+                group = SnapshotGroup(str(group_raw["name"]), bool(group_raw.get("folded")), str(group_raw["id"]))
+                group._members.extend(entry_from(member) for member in group_raw.get("members", []))
+                snapshots._items.append(group)
+            else:
+                snapshots._items.append(entry_from(value))
+        snapshots._main_id = raw.get("main")
+        snapshots._overlay_ids = set(raw.get("overlays", []))
+        snapshots._validate()
+        return snapshots
+
+    def _validate(self) -> None:
+        entries = self.entries_in_list_order()
+        ids = [entry.id for entry in entries]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Snapshot ids must be unique.")
+        latest = [entry for entry in entries if entry.is_latest]
+        if latest and (len(latest) > 1 or self.latest is not latest[0]):
+            raise ValueError("Latest must be the first entry and outside groups.")
+        if entries and self._main_id not in ids:
+            raise ValueError("A Snapshot list needs one Main entry.")
+        if not self._overlay_ids <= set(ids) or self._main_id in self._overlay_ids:
+            raise ValueError("Overlays must be listed entries other than Main.")
+        if len(self._overlay_ids) > MAX_OVERLAYS:
+            raise ValueError(f"At most {MAX_OVERLAYS} Overlays")
+
+    # Internals
+
+    def _first_free_index(self) -> int:
+        return 1 if self.latest is not None else 0
+
+    def _find_item(self, item_id: str) -> Item:
+        for item in self._items:
+            if item.id == item_id:
+                return item
+        return self.entry(item_id)
+
+    def _top_level_item(self, entry: SnapshotEntry) -> Item:
+        return self.group_of(entry.id) or entry
+
+    def _detach(self, entry: SnapshotEntry) -> None:
+        group = self.group_of(entry.id)
+        (group._members if group is not None else self._items).remove(entry)
