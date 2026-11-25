@@ -127,9 +127,8 @@ class DockTitleBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 2, 2)
         layout.setSpacing(4)
-        label = QLabel(title)
+        self.label = label = QLabel(title)
         label.setObjectName("dockTitleBarLabel")
-        self.label = label
         for action in tool_actions:
             button = QToolButton()
             button.setAutoRaise(True)
@@ -160,7 +159,7 @@ class DockTitleBar(QFrame):
         layout.addWidget(close_button)
 
     def set_title(self, title: str) -> None:
-        """Show another title, e.g. "<plot> – <entry>" while a plot shows an entry other than Main."""
+        """Change the visible title (the dock keeps its window title, used by tabs and menus)."""
         self.label.setText(title)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override

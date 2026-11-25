@@ -13,9 +13,9 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.ticker import LogLocator, MultipleLocator
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMenu
+from PySide6.QtWidgets import QComboBox, QMenu, QWidget
 
 from blab.plot_style import (
     AUDIO_AXIS_LABELS,
@@ -192,7 +192,7 @@ class InteractivePlotCanvas(FigureCanvas):
     """Shared mouse lifecycle for plot crosshairs and the right-click hold on Overlay 1."""
 
     trace_visibility_changed = Signal()
-    #: The plot's title as shown, e.g. "<plot> – <entry>" while a right-click hold shows Overlay 1.
+    #: The plot's title as shown: "<plot> – <entry>" while it shows an entry other than Main.
     displayed_title_changed = Signal(str)
 
     def is_series_visible(self, label: str) -> bool:
@@ -209,6 +209,11 @@ class InteractivePlotCanvas(FigureCanvas):
         if title != self._displayed_title:
             self._displayed_title = title
             self.displayed_title_changed.emit(title)
+
+    @property
+    def display_title(self) -> str:
+        """The title shown for the plot (dock label and PNG export)."""
+        return self.title
 
     def __init__(self, figure: Figure, title: str) -> None:
         self.title = title
@@ -434,7 +439,7 @@ class InteractivePlotCanvas(FigureCanvas):
             self._draw_empty()
         else:
             self._apply_plot_state(restore_plot)
-        self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)
+        self._set_plot_title(self.display_title, pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
 
@@ -516,7 +521,20 @@ class InteractivePlotCanvas(FigureCanvas):
         raise NotImplementedError
 
 
+#: Mouse wheel angle of one notch, in eighths of a degree.
+WHEEL_NOTCH = 120
+
+
 class IsobarCanvas(InteractivePlotCanvas):
+    """Isobar plot of one chosen entry (Main or an Overlay) with captured contours labelled by entry.
+
+    ``set_entries`` lists Main first, then the Overlays; the selector in the top-left corner and the
+    mouse wheel over the plot panel choose the entry shown. ``entry_selected`` is emitted only for a
+    user's choice; the owner then redraws the plot with that entry's data.
+    """
+
+    entry_selected = Signal()
+
     def __init__(
         self,
         title: str,
@@ -571,8 +589,109 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._crosshair_freq_label = None
         self._crosshair_angle_label = None
         self._crosshair_db_label = None
+        self._contour_label = None
+        self._captured_contours_entry: str | None = None
+        self._entries: tuple[tuple[str, str], ...] = ()
+        self._updating_entries = False
+        self._entry_wheel_delta = 0
+        self._entry_wheel_panels: list[QWidget] = []
+        self.entry_selector = QComboBox(self)
+        self.entry_selector.setObjectName("isobarEntrySelector")
+        self.entry_selector.setToolTip(
+            "Entry shown in this Isobar plot; the mouse wheel over the plot steps through it"
+        )
+        self.entry_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.entry_selector.move(4, 2)
+        self.entry_selector.hide()
+        self.entry_selector.installEventFilter(self)
+        self.entry_selector.currentIndexChanged.connect(self._on_entry_index_changed)
         self.set_layout_profile(profile)
         self._draw_empty()
+
+    def set_entries(self, entries) -> None:
+        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed."""
+        entries = tuple((str(entry_id), str(name)) for entry_id, name in entries)
+        if entries == self._entries:
+            return
+        previous = self.selected_entry_id
+        ids = [entry_id for entry_id, _name in entries]
+        self._entries = entries
+        self._updating_entries = True
+        try:
+            self.entry_selector.clear()
+            self.entry_selector.addItems([name for _entry_id, name in entries])
+            self.entry_selector.setCurrentIndex(ids.index(previous) if previous in ids else (0 if entries else -1))
+        finally:
+            self._updating_entries = False
+        self.entry_selector.setVisible(len(entries) > 1)
+        self.entry_selector.adjustSize()
+        self._apply_display_title()
+
+    @property
+    def selected_entry_id(self) -> str | None:
+        index = self.entry_selector.currentIndex()
+        return self._entries[index][0] if 0 <= index < len(self._entries) else None
+
+    @property
+    def selected_entry_name(self) -> str | None:
+        index = self.entry_selector.currentIndex()
+        return self._entries[index][1] if 0 <= index < len(self._entries) else None
+
+    @property
+    def display_title(self) -> str:
+        """``"<plot> – <entry>"`` while an Overlay is shown, else the plot title."""
+        if self.entry_selector.currentIndex() > 0:
+            return f"{self.title} – {self.selected_entry_name}"
+        return self.title
+
+    def step_entry(self, steps: int) -> None:
+        """Move the selection ``steps`` entries down the list (negative: up), stopping at both ends."""
+        count = self.entry_selector.count()
+        if count == 0:
+            return
+        current = self.entry_selector.currentIndex()
+        target = min(max(current + int(steps), 0), count - 1)
+        if target != current:
+            self.entry_selector.setCurrentIndex(target)
+
+    def install_entry_wheel(self, panel: QWidget) -> None:
+        """Let the mouse wheel anywhere over ``panel`` (the plot's panel) step through the entries."""
+        panel.installEventFilter(self)
+        self._entry_wheel_panels.append(panel)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Wheel and (
+            watched is self.entry_selector or any(watched is panel for panel in self._entry_wheel_panels)
+        ):
+            self._step_entry_by_wheel(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
+        # The wheel chooses the entry; Isobar plots have no wheel zoom.
+        self._step_entry_by_wheel(event)
+
+    def _step_entry_by_wheel(self, event) -> None:
+        event.accept()
+        self._entry_wheel_delta += event.angleDelta().y()
+        notches = int(self._entry_wheel_delta / WHEEL_NOTCH)
+        if notches == 0:
+            return
+        self._entry_wheel_delta -= notches * WHEEL_NOTCH
+        # Scrolling down (negative delta) moves down the list.
+        self.step_entry(-notches)
+
+    def _on_entry_index_changed(self, _index: int) -> None:
+        if self._updating_entries:
+            return
+        self._apply_display_title()
+        self.entry_selected.emit()
+
+    def _apply_display_title(self) -> None:
+        title = self.display_title
+        if self.axes.get_title() != title:
+            self._set_plot_title(title, pad=PLOT_TITLE_PAD)
+            self.draw_idle()
 
     def set_channel_names(self, labels: tuple[str, ...]) -> None:
         if labels == self._series_labels:
@@ -601,7 +720,7 @@ class IsobarCanvas(InteractivePlotCanvas):
 
     def _configure_axes(self) -> None:
         self._apply_layout_profile()
-        self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)
+        self._set_plot_title(self.display_title, pad=PLOT_TITLE_PAD)
         self.axes.set_xlabel("Frequency (Hz)")
         self.axes.set_ylabel("Angle (deg)")
         if self._x_axis_mode == "log_image":
@@ -629,6 +748,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._image_artist = None
         self._line_artist = None
         self._contour_artist = None
+        self._contour_label = None
         self._crosshair_vline = None
         self._crosshair_hline = None
         self._crosshair_freq_label = None
@@ -913,6 +1033,12 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._apply_layout()
 
     def _remove_contour_artist(self) -> None:
+        if self._contour_label is not None:
+            try:
+                self._contour_label.remove()
+            except (NotImplementedError, ValueError):
+                pass
+            self._contour_label = None
         if self._contour_artist is None:
             return
         try:
@@ -970,6 +1096,19 @@ class IsobarCanvas(InteractivePlotCanvas):
             alpha=0.85,
             zorder=5,
         )
+        if self._captured_contours_entry:
+            self._contour_label = self.axes.text(
+                0.99,
+                0.02,
+                f"Contours: {self._captured_contours_entry}",
+                transform=self.axes.transAxes,
+                ha="right",
+                va="bottom",
+                color="white",
+                fontsize=8,
+                zorder=6,
+                bbox={"facecolor": "black", "alpha": 0.45, "edgecolor": "none", "pad": 2.0},
+            )
 
     def capture_contours(self) -> bool:
         if (
@@ -994,6 +1133,7 @@ class IsobarCanvas(InteractivePlotCanvas):
             self._mesh_values_db.copy(),
             levels.copy(),
         )
+        self._captured_contours_entry = self.selected_entry_name
         self._redraw_captured_contours()
         self._invalidate_crosshair_background()
         self.draw_idle()
@@ -1001,6 +1141,7 @@ class IsobarCanvas(InteractivePlotCanvas):
 
     def clear_contours(self) -> None:
         self._captured_contours = None
+        self._captured_contours_entry = None
         self._remove_contour_artist()
         self._invalidate_crosshair_background()
         self.draw_idle()
