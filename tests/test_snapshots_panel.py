@@ -200,3 +200,15 @@ def test_saving_without_results_keeps_the_snapshots_and_drops_latest(main_window
     assert main_window.snapshots.snapshots.main.name == "Keeper"
     assert main_window.solve_session.solved_system is None
     assert not main_window.project_workflow.has_unsaved_project_changes()
+
+
+def test_main_stays_on_latest_in_the_panel(main_window) -> None:
+    panel = main_window.snapshots_panel
+    fake_solve(main_window)
+    panel.copy_button.click()
+    copy = panel.current_entry()
+
+    panel.item_for(copy.id).setCheckState(MAIN_COLUMN, Qt.CheckState.Checked)
+
+    assert main_window.snapshots.snapshots.main.is_latest
+    assert panel.item_for(copy.id).checkState(MAIN_COLUMN) == Qt.CheckState.Unchecked
