@@ -3,6 +3,8 @@
 from blab.snapshots.model import (
     MAX_OVERLAYS,
     OVERLAY_LINE_TYPES,
+    DropPosition,
+    EntryKind,
     SnapshotContent,
     SnapshotEntry,
     SnapshotGroup,
@@ -18,6 +20,8 @@ from blab.snapshots.store import (
 )
 
 __all__ = [
+    "DropPosition",
+    "EntryKind",
     "MAX_OVERLAYS",
     "OVERLAY_LINE_TYPES",
     "RESTORED_INPUT_KEYS",

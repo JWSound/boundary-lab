@@ -6,14 +6,29 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from blab.config import ChannelConfig
 from blab.snapshots.results import compact_results, copy_results, session_results, store_compiled_meshes
 from blab.snapshots.store import SnapshotStore, StoredInputs
 
-LATEST = "latest"
-SNAPSHOT = "snapshot"
+
+class EntryKind(StrEnum):
+    """Latest (the most recent solve, always first) or a Snapshot (a kept copy)."""
+
+    LATEST = "latest"
+    SNAPSHOT = "snapshot"
+
+
+class DropPosition(StrEnum):
+    """Where :meth:`SnapshotList.move_relative` puts a row relative to its target."""
+
+    BEFORE = "before"
+    AFTER = "after"
+    INTO = "into"
+
+
 MAX_OVERLAYS = 4
 #: Overlay line types, assigned by the Overlays' unfolded list order (first Overlay dashed, ...).
 OVERLAY_LINE_TYPES = ("dashed", "dotted", "dash-dot", "long-dash")
@@ -71,7 +86,7 @@ class SnapshotContent:
 @dataclass(eq=False)
 class SnapshotEntry:
     name: str
-    kind: str
+    kind: EntryKind
     created_at: datetime
     content: SnapshotContent
     previous: bool = False
@@ -79,7 +94,7 @@ class SnapshotEntry:
 
     @property
     def is_latest(self) -> bool:
-        return self.kind == LATEST
+        return self.kind is EntryKind.LATEST
 
 
 @dataclass(eq=False)
@@ -179,7 +194,9 @@ class SnapshotList:
         """Replace Latest with a new solve; it goes first and becomes Main."""
 
         created_at = created_at or datetime.now()
-        entry = SnapshotEntry(f"Latest ({created_at:%Y-%m-%d} – {created_at:%H:%M})", LATEST, created_at, content)
+        entry = SnapshotEntry(
+            f"Latest ({created_at:%Y-%m-%d} – {created_at:%H:%M})", EntryKind.LATEST, created_at, content
+        )
         if self.latest is not None:
             self._overlay_ids.discard(self._items.pop(0).id)
         self._items.insert(0, entry)
@@ -222,7 +239,11 @@ class SnapshotList:
         if self.compact_new_snapshots:
             content = content.compacted()
         entry = SnapshotEntry(
-            name or f"Snapshot – {created_at:%Y-%m-%d %H:%M}", SNAPSHOT, created_at, content, previous=previous
+            name or f"Snapshot – {created_at:%Y-%m-%d %H:%M}",
+            EntryKind.SNAPSHOT,
+            created_at,
+            content,
+            previous=previous,
         )
         self._items.insert(self._first_free_index(), entry)
         if self._main_id is None:
@@ -324,19 +345,21 @@ class SnapshotList:
         else:
             self._items.insert(max(self._first_free_index(), index), item)
 
-    def move_relative(self, item_id: str, target_id: str | None, where: str) -> None:
-        """Move an entry or group ``"before"``/``"after"`` another row, or ``"into"`` a group (at its end).
+    def move_relative(self, item_id: str, target_id: str | None, where: DropPosition | str) -> None:
+        """Move an entry or group before/after another row, or into a group (at its end).
 
         A ``None`` target means the end of the list. Next to a group member an entry joins that group and
         a group goes next to the member's group. Nothing goes onto a Snapshot or above Latest.
         """
 
-        if where not in {"before", "after", "into"}:
-            raise ValueError(f"Unknown drop position {where!r}.")
+        try:
+            where = DropPosition(where)
+        except ValueError:
+            raise ValueError(f"Unknown drop position {where!r}.") from None
         item = self._find_item(item_id)
         if target_id == item_id:
             raise SnapshotRuleError("A row can't be dropped on itself.")
-        if where == "into":
+        if where is DropPosition.INTO:
             if target_id is None or isinstance(self._find_item(target_id), SnapshotEntry):
                 raise SnapshotRuleError("Snapshots can only be dropped into a Snapshot group.")
             self.move(item_id, len(self.group(target_id).members), group_id=target_id)
@@ -348,7 +371,7 @@ class SnapshotList:
         group = self.group_of(target_id) if isinstance(target, SnapshotEntry) else None
         if group is not None and isinstance(item, SnapshotGroup):
             target, group = group, None
-        offset = 1 if where == "after" else 0
+        offset = 1 if where is DropPosition.AFTER else 0
         if group is not None:
             siblings = [member for member in group.members if member is not item]
             self.move(item_id, siblings.index(target) + offset, group_id=group.id)
@@ -394,7 +417,7 @@ class SnapshotList:
             return {
                 "id": entry.id,
                 "name": entry.name,
-                "kind": entry.kind,
+                "kind": entry.kind.value,
                 "created_at": entry.created_at.isoformat(),
                 "previous": entry.previous,
                 "content": encode_content(entry),
@@ -423,9 +446,10 @@ class SnapshotList:
     @classmethod
     def from_json(cls, raw: dict[str, Any], decode_content: Callable[[Any], SnapshotContent]) -> SnapshotList:
         def entry_from(value: dict[str, Any]) -> SnapshotEntry:
-            kind = value["kind"]
-            if kind not in {LATEST, SNAPSHOT}:
-                raise ValueError(f"Unknown Snapshot entry kind {kind!r}.")
+            try:
+                kind = EntryKind(value["kind"])
+            except ValueError:
+                raise ValueError(f"Unknown Snapshot entry kind {value['kind']!r}.") from None
             return SnapshotEntry(
                 str(value["name"]),
                 kind,

@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from blab.snapshots import MAX_OVERLAYS, SnapshotEntry, SnapshotGroup, SnapshotRuleError
+from blab.snapshots import MAX_OVERLAYS, DropPosition, SnapshotEntry, SnapshotGroup, SnapshotRuleError
 
 NAME_COLUMN = 0
 MAIN_COLUMN = 1
@@ -87,19 +87,19 @@ class _SnapshotsTree(QTreeWidget):
         else:
             event.ignore()
 
-    def _drop_place(self, position: QPoint) -> tuple[QTreeWidgetItem | None, str]:
+    def _drop_place(self, position: QPoint) -> tuple[QTreeWidgetItem | None, DropPosition]:
         target = self.itemAt(position)
         if target is None:
-            return None, "after"
+            return None, DropPosition.AFTER
         rect = self.visualItemRect(target)
         margin = max(2, rect.height() // 4)
         if position.y() - rect.top() < margin:
-            return target, "before"
+            return target, DropPosition.BEFORE
         if rect.bottom() - position.y() < margin:
-            return target, "after"
+            return target, DropPosition.AFTER
         if target.flags() & Qt.ItemFlag.ItemIsDropEnabled:
-            return target, "into"
-        return target, "before" if position.y() < rect.center().y() else "after"
+            return target, DropPosition.INTO
+        return target, DropPosition.BEFORE if position.y() < rect.center().y() else DropPosition.AFTER
 
 
 class SnapshotsPanel(QWidget):
@@ -449,7 +449,7 @@ class SnapshotsPanel(QWidget):
         if not self._refreshing and self._is_group_row(item):
             self.controller.set_group_folded(item.data(NAME_COLUMN, ID_ROLE), folded)
 
-    def _on_drop(self, dragged: QTreeWidgetItem, target: QTreeWidgetItem | None, where: str) -> bool:
+    def _on_drop(self, dragged: QTreeWidgetItem, target: QTreeWidgetItem | None, where: DropPosition) -> bool:
         """Turn a drop into a list move; False when the list rules refuse it."""
         target_id = None if target is None else target.data(NAME_COLUMN, ID_ROLE)
         try:

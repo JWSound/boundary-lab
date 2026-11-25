@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 
+from blab.snapshots import DropPosition
 from blab.ui.snapshots_panel import OVERLAY_COLUMN
 from fake_solve import drop_previous_snapshot, fake_solve
 
@@ -56,7 +57,7 @@ def test_ticked_overlays_are_drawn_on_every_curve_plot_in_list_order(main_window
     assert {curve.entry for curve in on_axis.overlay_curves()} == {"Wide", "Narrow"}
     assert _overlays(main_window.spinorama_plot) == [("Wide", "dashed"), ("Narrow", "dotted")]
 
-    main_window.snapshots.move_relative(first.id, second.id, "before")
+    main_window.snapshots.move_relative(first.id, second.id, DropPosition.BEFORE)
     assert _overlays(on_axis) == [("Narrow", "dashed"), ("Wide", "dotted")]
 
     main_window.snapshots.rename(first.id, "Narrower")

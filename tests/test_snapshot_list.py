@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from blab.snapshots import OVERLAY_LINE_TYPES, SnapshotContent, SnapshotList, SnapshotRuleError
+from blab.snapshots import OVERLAY_LINE_TYPES, DropPosition, SnapshotContent, SnapshotList, SnapshotRuleError
 
 WHEN = datetime(2026, 11, 25, 14, 30)
 
@@ -201,13 +201,13 @@ def test_dropping_before_or_after_an_entry_places_it_there_inside_or_outside_gro
     snapshots, (latest, s3, s2, s1, s0) = _list_with_snapshots(4)
     group = snapshots.create_group("G", [s1.id, s0.id])
 
-    snapshots.move_relative(s3.id, s0.id, "after")
+    snapshots.move_relative(s3.id, s0.id, DropPosition.AFTER)
     assert group.members == (s1, s0, s3)
-    snapshots.move_relative(s3.id, s1.id, "before")
+    snapshots.move_relative(s3.id, s1.id, DropPosition.BEFORE)
     assert group.members == (s3, s1, s0)
-    snapshots.move_relative(s0.id, s2.id, "before")
+    snapshots.move_relative(s0.id, s2.id, DropPosition.BEFORE)
     assert snapshots.items() == (latest, s0, s2, group)
-    snapshots.move_relative(s2.id, None, "after")
+    snapshots.move_relative(s2.id, None, DropPosition.AFTER)
     assert snapshots.items() == (latest, s0, group, s2)
 
 
@@ -215,11 +215,11 @@ def test_dropping_onto_a_group_appends_to_it_and_never_onto_a_snapshot():
     snapshots, (latest, s2, s1, s0) = _list_with_snapshots(3)
     group = snapshots.create_group("G", [s0.id])
 
-    snapshots.move_relative(s2.id, group.id, "into")
+    snapshots.move_relative(s2.id, group.id, DropPosition.INTO)
     assert group.members == (s0, s2)
     assert s2.id in {entry.id for entry in group.members}
     with pytest.raises(SnapshotRuleError):
-        snapshots.move_relative(s1.id, s0.id, "into")
+        snapshots.move_relative(s1.id, s0.id, DropPosition.INTO)
 
 
 def test_dropping_a_group_beside_a_member_places_it_beside_that_group_and_never_above_latest():
@@ -227,16 +227,16 @@ def test_dropping_a_group_beside_a_member_places_it_beside_that_group_and_never_
     first = snapshots.create_group("A", [s3.id])
     second = snapshots.create_group("B", [s0.id])
 
-    snapshots.move_relative(second.id, s3.id, "before")
+    snapshots.move_relative(second.id, s3.id, DropPosition.BEFORE)
     assert snapshots.items() == (latest, second, first, s2, s1)
-    snapshots.move_relative(first.id, latest.id, "before")
+    snapshots.move_relative(first.id, latest.id, DropPosition.BEFORE)
     assert snapshots.items() == (latest, first, second, s2, s1)
     with pytest.raises(SnapshotRuleError):
-        snapshots.move_relative(first.id, second.id, "into")
+        snapshots.move_relative(first.id, second.id, DropPosition.INTO)
     with pytest.raises(SnapshotRuleError):
-        snapshots.move_relative(latest.id, s2.id, "after")
+        snapshots.move_relative(latest.id, s2.id, DropPosition.AFTER)
     with pytest.raises(SnapshotRuleError):
-        snapshots.move_relative(s2.id, s2.id, "after")
+        snapshots.move_relative(s2.id, s2.id, DropPosition.AFTER)
 
 
 def test_overlay_line_types_follow_the_unfolded_list_order_after_reordering():
@@ -247,7 +247,7 @@ def test_overlay_line_types_follow_the_unfolded_list_order_after_reordering():
         snapshots.set_overlay(entry.id, True)
     assert snapshots.overlay_line_types() == ((s3, "dashed"), (s1, "dotted"), (s0, "dash-dot"))
 
-    snapshots.move_relative(s3.id, s0.id, "after")
+    snapshots.move_relative(s3.id, s0.id, DropPosition.AFTER)
     snapshots.set_overlay(s2.id, True)
     assert snapshots.overlay_line_types() == ((s2, "dashed"), (s1, "dotted"), (s0, "dash-dot"), (s3, "long-dash"))
     assert OVERLAY_LINE_TYPES == ("dashed", "dotted", "dash-dot", "long-dash")
