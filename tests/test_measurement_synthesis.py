@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime
 
 import numpy as np
+import pytest
 
 from blab.channel_synthesis import pressure_to_spl
 from blab.config import ChannelConfig, CrossoverConfig
@@ -283,3 +284,29 @@ def test_of_two_files_with_one_name_the_usable_one_is_kept_even_when_the_rejecte
 
     (ref,) = content.measurement.channel("woofer").files
     assert store.object_path(ref.sha256).read_text() == rows
+
+
+def test_a_measurement_dataset_refuses_another_flat_target_in_channel_synthesis(tmp_path):
+    dataset = _measure(tmp_path, flat_target=True, reference_angle=10.0).results["live_dataset"]
+
+    dataset.set_channel_synthesis(CHANNELS, flat_target_enabled=True, flat_target_reference_angle_deg=10.0)
+
+    with pytest.raises(ValueError, match="own flat target"):
+        dataset.set_channel_synthesis(CHANNELS, flat_target_reference_angle_deg=0.0)
+    with pytest.raises(ValueError, match="own flat target"):
+        dataset.set_channel_synthesis(CHANNELS, flat_target_enabled=False)
+    assert (dataset.flat_target_normalization_enabled, dataset.flat_target_reference_angle_deg) == (True, 10.0)
+
+
+def test_channel_synthesis_with_the_project_angle_leaves_a_measurements_own_flat_target(tmp_path):
+    from blab.measurements.synthesis import synthesize_channels
+
+    dataset = _measure(tmp_path, reference_angle=10.0).results["live_dataset"]
+    solve = _solve(flat_target=True)
+    quieter = tuple(replace(channel, level_db=-6.0) for channel in CHANNELS)
+
+    synthesize_channels(dataset, quieter, reference_angle_deg=0.0)
+    synthesize_channels(solve, quieter, reference_angle_deg=0.0)
+
+    assert dataset.channel_configs == quieter and dataset.flat_target_reference_angle_deg == 10.0
+    assert solve.channel_configs == quieter and solve.flat_target_reference_angle_deg == 0.0

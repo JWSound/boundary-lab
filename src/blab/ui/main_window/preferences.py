@@ -9,6 +9,7 @@ from PySide6.QtCore import QByteArray, QTimer, Slot
 from PySide6.QtGui import QAction, QIcon, QPalette
 from PySide6.QtWidgets import QDialog
 
+from blab.measurements.synthesis import synthesize_channels
 from blab.ui.dialogs import (
     PreferencesDialog,
     ProjectConfigurationDialog,
@@ -228,9 +229,10 @@ class PreferencesMixin:
                     self.solve_results_invalidated.emit("project_configuration_changed")
                 else:
                     if self.live_dataset is not None:
-                        self.live_dataset.set_channel_synthesis(
+                        synthesize_channels(
+                            self.live_dataset,
                             self.displayed_channel_configs(),
-                            flat_target_reference_angle_deg=project.horizontal_normalization_angle,
+                            reference_angle_deg=project.horizontal_normalization_angle,
                         )
                     if self.balloon_window is not None and self.balloon_window.isVisible():
                         self.balloon_window.set_presentation(

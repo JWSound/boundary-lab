@@ -16,7 +16,7 @@ from blab.live import (
     TransducerMotionDataset,
 )
 from blab.max_spl import MaxSplLimit
-from blab.measurements.synthesis import MeasurementDataset, measurement_projection_datasets
+from blab.measurements.synthesis import MeasurementDataset, measurement_projection_datasets, synthesize_channels
 from blab.polar_channels import PolarChannelBasis, finite_pressure_spl
 from blab.postprocess import PrepConfig, _normalize_plane_to_reference_angle, prepare_visualization_data_from_arrays
 from blab.spinorama import SpinoramaCurves, compute_spinorama_from_planes
@@ -294,10 +294,7 @@ class ResultProjectionService:
         interface_velocity: InterfaceVelocityDataset | None = None,
         interface_radiation: InterfaceRadiationDataset | None = None,
     ) -> VisualizationProjection | None:
-        dataset.set_channel_synthesis(
-            channels,
-            flat_target_reference_angle_deg=options.horizontal_reference_angle_deg,
-        )
+        synthesize_channels(dataset, channels, reference_angle_deg=options.horizontal_reference_angle_deg)
         excursion = None
         if transducer_motion is not None:
             excursion_arrays = transducer_motion.as_excursion_arrays(dataset)

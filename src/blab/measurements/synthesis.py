@@ -28,7 +28,7 @@ class MeasurementDataset(LiveSolveDataset):
     """A live dataset synthesized from measured data; ``channel_notes`` lists how each channel's planes were completed.
 
     Its flat-target switch and reference angle are fixed at construction: channel synthesis updates only the
-    channel settings.
+    channel settings (see :meth:`set_channel_synthesis`).
     """
 
     channel_notes: Mapping[str, tuple[PlaneNote, ...]] = field(default_factory=dict)
@@ -46,7 +46,30 @@ class MeasurementDataset(LiveSolveDataset):
         flat_target_reference_angle_deg: float | None = None,
         flat_target_enabled: bool | None = None,
     ) -> None:
+        """Update the channel settings only: the flat target is the Measurement's own.
+
+        The shared solve projection passes a reference angle; a Measurement projection passes its own. A
+        flat-target value that differs from the dataset's raises ``ValueError`` instead of being ignored.
+        """
+        if (
+            flat_target_enabled is not None and bool(flat_target_enabled) != self.flat_target_normalization_enabled
+        ) or (
+            flat_target_reference_angle_deg is not None
+            and float(flat_target_reference_angle_deg) != self.flat_target_reference_angle_deg
+        ):
+            raise ValueError("A Measurement keeps its own flat target; change it on the Measurement itself.")
         self.channel_configs = tuple(channels)
+
+
+def synthesize_channels(
+    dataset: LiveSolveDataset, channels: tuple[ChannelConfig, ...], *, reference_angle_deg: float
+) -> None:
+    """Apply ``channels`` to ``dataset``; a solve takes ``reference_angle_deg``, a Measurement keeps its own."""
+
+    if isinstance(dataset, MeasurementDataset):
+        dataset.set_channel_synthesis(channels)
+    else:
+        dataset.set_channel_synthesis(channels, flat_target_reference_angle_deg=reference_angle_deg)
 
 
 def measurement_dataset(
