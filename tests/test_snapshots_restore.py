@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 
 import blab.ui.main_window.project_workflow as project_workflow_module
+from blab.ui.snapshots_panel import MAIN_COLUMN
 from fake_solve import fake_solve
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -122,3 +125,51 @@ def test_cancelling_the_confirmation_changes_nothing(main_window, monkeypatch, r
 
     assert main_window.project_workflow.canonical_project_payload() == before
     assert not restore_root.exists()
+
+
+def _on_axis_db(window) -> np.ndarray:
+    projection = window.prepared_live_dataset(angle_samples=8, freq_samples=8)
+    return np.asarray(projection.response.channel_on_axis_spl_db)
+
+
+def _tick_main(window, entry) -> None:
+    window.snapshots_panel.item_for(entry.id).setCheckState(MAIN_COLUMN, Qt.CheckState.Checked)
+
+
+def test_restoring_while_a_snapshot_is_main_leaves_main_and_latest_displays_unchanged(
+    main_window, monkeypatch, restore_root, cabinet
+) -> None:
+    """Spec story 43: restore changes only the project; Latest keeps its own stored channel settings."""
+    main_window._update_project_preferences(normalized_channel_correction=False)
+    _use_imported_mesh(main_window, cabinet, level_db=-6.0)
+    fake_solve(main_window, scale=1.0)
+    snapshot = main_window.snapshots.copy_latest()
+    _use_imported_mesh(main_window, cabinet, level_db=0.0)
+    fake_solve(main_window, scale=1.0)
+    snapshots = main_window.snapshots.snapshots
+    latest = snapshots.latest
+    for entry in snapshots.entries_in_list_order():
+        entry.content.results["live_dataset"].flat_target_normalization_enabled = False
+    main_window.live_dataset.flat_target_normalization_enabled = False
+    latest_channels = latest.content.channel_configs
+    snapshot_channels = snapshot.content.channel_configs
+    latest_db = _on_axis_db(main_window)
+
+    _tick_main(main_window, snapshot)
+    main_db = _on_axis_db(main_window)
+    np.testing.assert_allclose(latest_db - main_db, 6.0, atol=1e-3)
+    main_channels = main_window.displayed_channel_configs()
+
+    _restore(main_window, monkeypatch, snapshot)
+
+    assert main_window.project_workflow.project_payload()["channel_config_by_name"]["main"]["level_db"] == -6.0
+    assert snapshots.main is snapshot and snapshots.latest is latest
+    assert main_window.displayed_channel_configs() == main_channels
+    np.testing.assert_allclose(_on_axis_db(main_window), main_db, atol=1e-3)
+    assert snapshot.content.channel_configs == snapshot_channels
+    assert latest.content.channel_configs == latest_channels
+
+    # Latest still shows its own channel settings, not the restored project's.
+    _tick_main(main_window, latest)
+    assert main_window.displayed_channel_configs() == latest_channels
+    np.testing.assert_allclose(_on_axis_db(main_window), latest_db, atol=1e-3)
