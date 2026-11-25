@@ -14,7 +14,15 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 
 from blab.channel_synthesis import channel_configs_from_payload
-from blab.snapshots import SnapshotContent, SnapshotEntry, SnapshotList, SnapshotStore, StoredInputs
+from blab.snapshots import (
+    SnapshotContent,
+    SnapshotEntry,
+    SnapshotGroup,
+    SnapshotList,
+    SnapshotRuleError,
+    SnapshotStore,
+    StoredInputs,
+)
 
 
 class SnapshotsController(QObject):
@@ -118,6 +126,48 @@ class SnapshotsController(QObject):
         if tuple(content.channel_configs) == tuple(channels):
             return
         self._edit(lambda: self._snapshots.replace_content(entry_id, content.with_channel_configs(tuple(channels))))
+
+    # -- groups and order --------------------------------------------------------
+
+    def create_group(self, name: str, entry_ids=()) -> SnapshotGroup:
+        return self._edit(lambda: self._snapshots.create_group(name, entry_ids))
+
+    def rename_group(self, group_id: str, name: str) -> None:
+        name = name.strip()
+        if not name or name == self._snapshots.group(group_id).name:
+            return
+        self._edit(lambda: self._snapshots.rename_group(group_id, name))
+
+    def set_group_folded(self, group_id: str, folded: bool) -> None:
+        if self._snapshots.group(group_id).folded == folded:
+            return
+        self._edit(lambda: self._snapshots.set_group_folded(group_id, folded))
+
+    def ungroup(self, group_id: str) -> None:
+        self._edit(lambda: self._snapshots.ungroup(group_id))
+
+    def move_relative(self, item_id: str, target_id: str | None, where: str) -> None:
+        """Drag and drop: move a row before/after another row or into a group (see ``SnapshotList``)."""
+        self._edit(lambda: self._snapshots.move_relative(item_id, target_id, where))
+
+    def set_compact_new_snapshots(self, compact: bool) -> None:
+        """The project's "New snapshots: Full / Compact" choice; existing entries keep what they are."""
+        if self._snapshots.compact_new_snapshots == compact:
+            return
+
+        def change() -> None:
+            self._snapshots.compact_new_snapshots = compact
+
+        self._edit(change)
+
+    def reduce_to_compact(self, entry_id: str) -> None:
+        """Drop a Snapshot's pressure fields for good; Latest is compacted only when saved."""
+        entry = self._snapshots.entry(entry_id)
+        if entry.is_latest:
+            raise SnapshotRuleError("Latest is reduced to Compact only when it is saved.")
+        if entry.content.compact:
+            return
+        self._edit(lambda: self._snapshots.replace_content(entry_id, entry.content.compacted()))
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()

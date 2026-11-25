@@ -1,6 +1,7 @@
 """Version-2 project packages carry the Snapshot list and its store."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -213,3 +214,67 @@ def test_saving_without_results_keeps_the_snapshots_and_drops_only_latest(tmp_pa
     assert read_package(path, with_results=True)[2] is None
     # The caller's list is untouched.
     assert snapshots.latest is latest and snapshots.main is latest and snapshots.entry(other.id) is other
+
+
+def test_latest_is_saved_compact_when_new_snapshots_are_compact(tmp_path):
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots = SnapshotList()
+    snapshots.compact_new_snapshots = True
+    latest = snapshots.set_latest(
+        SnapshotContent.from_session(store.capture_inputs(payload), _session(1.0), (ChannelConfig("main"),))
+    )
+    path = tmp_path / "compact.blab"
+
+    write_package(path, payload, True, snapshots=snapshots, store=store)
+
+    restored = read_project_package(path, store=SnapshotStore(tmp_path / "loaded")).snapshots
+    assert restored.compact_new_snapshots
+    assert restored.latest.content.compact
+    assert BEM_BOUNDARY_PRESSURE_ID not in restored.latest.content.results["solved_system"].quantities
+    # The open project's Latest keeps its fields.
+    assert not latest.content.compact
+    assert BEM_BOUNDARY_PRESSURE_ID in latest.content.results["solved_system"].quantities
+
+
+@pytest.mark.parametrize("include_results", [True, False])
+def test_the_compact_choice_is_saved_with_a_project_without_snapshots(tmp_path, include_results):
+    _, payload = _project(tmp_path)
+    snapshots = SnapshotList()
+    snapshots.compact_new_snapshots = True
+    path = tmp_path / "empty.blab"
+
+    write_package(path, payload, include_results, snapshots=snapshots, store=SnapshotStore(tmp_path / "store"))
+
+    restored = read_project_package(path, store=SnapshotStore(tmp_path / "loaded")).snapshots
+    assert restored.compact_new_snapshots and restored.entries_in_list_order() == ()
+    write_package(path, payload, include_results, snapshots=SnapshotList(), store=None)
+    assert not read_project_package(path, store=SnapshotStore(tmp_path / "again")).snapshots.compact_new_snapshots
+
+
+def test_reducing_a_snapshot_to_compact_shrinks_the_saved_project(tmp_path):
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots = SnapshotList()
+    full = snapshots.add_snapshot(SnapshotContent.from_session(None, _large_session(), (ChannelConfig("main"),)))
+    path = tmp_path / "design.blab"
+    write_package(path, payload, True, snapshots=snapshots, store=store)
+    full_size = path.stat().st_size
+
+    snapshots.replace_content(full.id, full.content.compacted())
+    write_package(path, payload, True, snapshots=snapshots, store=store)
+
+    assert path.stat().st_size < full_size / 10
+    restored = read_project_package(path, store=SnapshotStore(tmp_path / "loaded")).snapshots.main
+    assert restored.content.compact
+    assert 200.0 in restored.content.results["live_dataset"].results
+
+
+def _large_session():
+    session = _session(1.0)
+    solved = session.solved_system
+    quantity = solved.quantities[BEM_BOUNDARY_PRESSURE_ID]
+    noise = np.random.default_rng(0).standard_normal((1, 20000)) * (1 + 1j)
+    large = replace(quantity, values=noise)
+    session.solved_system = replace(solved, quantities=solved.quantities | {BEM_BOUNDARY_PRESSURE_ID: large})
+    return session

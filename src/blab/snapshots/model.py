@@ -15,6 +15,8 @@ from blab.snapshots.store import SnapshotStore, StoredInputs
 LATEST = "latest"
 SNAPSHOT = "snapshot"
 MAX_OVERLAYS = 4
+#: Overlay line types, assigned by the Overlays' unfolded list order (first Overlay dashed, ...).
+OVERLAY_LINE_TYPES = ("dashed", "dotted", "dash-dot", "long-dash")
 
 
 class SnapshotRuleError(ValueError):
@@ -102,12 +104,16 @@ class SnapshotList:
 
     Latest is always first and never in a group; new Snapshots go directly below it. Exactly one entry
     is Main once any exists; Main is never an Overlay and can't be deleted; at most four Overlays.
+
+    ``compact_new_snapshots`` is the project's "New snapshots: Full / Compact" choice (Full by default): it
+    compacts every added Snapshot, and Latest when it is saved (Latest stays Full while the project is open).
     """
 
     def __init__(self) -> None:
         self._items: list[Item] = []
         self._main_id: str | None = None
         self._overlay_ids: set[str] = set()
+        self.compact_new_snapshots = False
 
     # Queries
 
@@ -162,6 +168,11 @@ class SnapshotList:
 
         return tuple(entry for entry in self.entries_in_list_order() if entry.id in self._overlay_ids)
 
+    def overlay_line_types(self) -> tuple[tuple[SnapshotEntry, str], ...]:
+        """Each Overlay with its line type from :data:`OVERLAY_LINE_TYPES`, in unfolded list order."""
+
+        return tuple(zip(self.overlays_in_list_order(), OVERLAY_LINE_TYPES, strict=False))
+
     # Entries
 
     def set_latest(self, content: SnapshotContent, *, created_at: datetime | None = None) -> SnapshotEntry:
@@ -186,6 +197,8 @@ class SnapshotList:
         """Add a Snapshot directly below Latest; the first entry of an empty list becomes Main."""
 
         created_at = created_at or datetime.now()
+        if self.compact_new_snapshots:
+            content = content.compacted()
         entry = SnapshotEntry(
             name or f"Snapshot – {created_at:%Y-%m-%d %H:%M}", SNAPSHOT, created_at, content, previous=previous
         )
@@ -289,10 +302,49 @@ class SnapshotList:
         else:
             self._items.insert(max(self._first_free_index(), index), item)
 
+    def move_relative(self, item_id: str, target_id: str | None, where: str) -> None:
+        """Move an entry or group ``"before"``/``"after"`` another row, or ``"into"`` a group (at its end).
+
+        A ``None`` target means the end of the list. Next to a group member an entry joins that group and
+        a group goes next to the member's group. Nothing goes onto a Snapshot or above Latest.
+        """
+
+        if where not in {"before", "after", "into"}:
+            raise ValueError(f"Unknown drop position {where!r}.")
+        item = self._find_item(item_id)
+        if target_id == item_id:
+            raise SnapshotRuleError("A row can't be dropped on itself.")
+        if where == "into":
+            if target_id is None or isinstance(self._find_item(target_id), SnapshotEntry):
+                raise SnapshotRuleError("Snapshots can only be dropped into a Snapshot group.")
+            self.move(item_id, len(self.group(target_id).members), group_id=target_id)
+            return
+        if target_id is None:
+            self.move(item_id, len(self._items))
+            return
+        target = self._find_item(target_id)
+        group = self.group_of(target_id) if isinstance(target, SnapshotEntry) else None
+        if group is not None and isinstance(item, SnapshotGroup):
+            target, group = group, None
+        offset = 1 if where == "after" else 0
+        if group is not None:
+            siblings = [member for member in group.members if member is not item]
+            self.move(item_id, siblings.index(target) + offset, group_id=group.id)
+        else:
+            siblings = [row for row in self._items if row is not item]
+            self.move(item_id, siblings.index(target) + offset)
+
     def replace_content(self, entry_id: str, content: SnapshotContent) -> None:
         """Swap an entry's content, e.g. new channel settings or a Compact reduction."""
 
         self.entry(entry_id).content = content
+
+    def saved_content(self, entry: SnapshotEntry) -> SnapshotContent:
+        """What a save writes for ``entry``: Latest is compacted there when new Snapshots are Compact."""
+
+        if entry.is_latest and self.compact_new_snapshots:
+            return entry.content.compacted()
+        return entry.content
 
     def without_latest(self) -> SnapshotList:
         """A new list with the same Snapshots and groups but no Latest (e.g. a project saved without results).
@@ -343,6 +395,7 @@ class SnapshotList:
             "items": items,
             "main": self._main_id,
             "overlays": [entry.id for entry in self.overlays_in_list_order()],
+            "new_snapshots": "compact" if self.compact_new_snapshots else "full",
         }
 
     @classmethod
@@ -371,6 +424,10 @@ class SnapshotList:
                 snapshots._items.append(entry_from(value))
         snapshots._main_id = raw.get("main")
         snapshots._overlay_ids = set(raw.get("overlays", []))
+        new_snapshots = raw.get("new_snapshots", "full")
+        if new_snapshots not in {"full", "compact"}:
+            raise ValueError(f"Unknown new-Snapshot choice {new_snapshots!r}.")
+        snapshots.compact_new_snapshots = new_snapshots == "compact"
         snapshots._validate()
         return snapshots
 

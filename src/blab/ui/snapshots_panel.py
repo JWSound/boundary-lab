@@ -7,11 +7,13 @@ forwards user actions to it; it rebuilds itself whenever the controller emits ``
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QMenu,
     QToolButton,
     QTreeWidget,
@@ -28,6 +30,45 @@ OVERLAY_COLUMN = 2
 ACTION_COLUMN = 3
 ID_ROLE = Qt.ItemDataRole.UserRole
 OVERLAY_LIMIT_TOOLTIP = f"At most {MAX_OVERLAYS} Overlays"
+NEW_GROUP_NAME = "Group"
+FULL = "Full"
+COMPACT = "Compact"
+COMPACT_TOOLTIP = "Compact: no pressure fields (observation planes need a Full snapshot)"
+
+
+class _SnapshotsTree(QTreeWidget):
+    """Tree whose drops become Snapshot list moves; the panel then re-renders from the list."""
+
+    def __init__(self, on_drop, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_drop = on_drop
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt override
+        dragged = self.currentItem()
+        if event.source() not in (None, self) or dragged is None:
+            event.ignore()
+            return
+        target, where = self._drop_place(event.position().toPoint())
+        if self._on_drop(dragged, target, where):
+            # Copy, not Move: the rows are rebuilt from the list, Qt must not remove the dragged row itself.
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def _drop_place(self, position: QPoint) -> tuple[QTreeWidgetItem | None, str]:
+        target = self.itemAt(position)
+        if target is None:
+            return None, "after"
+        rect = self.visualItemRect(target)
+        margin = max(2, rect.height() // 4)
+        if position.y() - rect.top() < margin:
+            return target, "before"
+        if rect.bottom() - position.y() < margin:
+            return target, "after"
+        if target.flags() & Qt.ItemFlag.ItemIsDropEnabled:
+            return target, "into"
+        return target, "before" if position.y() < rect.center().y() else "after"
 
 
 class SnapshotsPanel(QWidget):
@@ -45,7 +86,7 @@ class SnapshotsPanel(QWidget):
         self._copy_button.clicked.connect(self._copy_latest)
         self._copy_button.hide()
 
-        self.tree = QTreeWidget(self)
+        self.tree = _SnapshotsTree(self._on_drop, self)
         self.tree.setObjectName("snapshots_tree")
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(["Name", "Main", "Overlay", ""])
@@ -55,6 +96,11 @@ class SnapshotsPanel(QWidget):
         for column in (MAIN_COLUMN, OVERLAY_COLUMN, ACTION_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.tree.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.tree.setDropIndicatorShown(True)
+        self.tree.itemExpanded.connect(lambda item: self._on_folded(item, False))
+        self.tree.itemCollapsed.connect(lambda item: self._on_folded(item, True))
         self.tree.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.EditKeyPressed
@@ -73,10 +119,38 @@ class SnapshotsPanel(QWidget):
         self.delete_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
         self.delete_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.delete_action.triggered.connect(self._delete_current)
+        self.new_group_action = QAction("New Group", self)
+        self.new_group_action.setToolTip("Put the selected Snapshot into a new Snapshot group")
+        self.new_group_action.triggered.connect(self._new_group)
+        self.ungroup_action = QAction("Ungroup", self)
+        self.ungroup_action.setToolTip("Dissolve the group and keep its Snapshots")
+        self.ungroup_action.triggered.connect(self._ungroup_current)
+        self.reduce_action = QAction("Reduce to Compact", self)
+        self.reduce_action.setToolTip(
+            "Drop this Snapshot's pressure fields to shrink the project; this can't be undone"
+        )
+        self.reduce_action.triggered.connect(self._reduce_current)
         self.tree.addActions((self.rename_action, self.delete_action))
+
+        self.new_snapshots_combo = QComboBox(self)
+        self.new_snapshots_combo.setObjectName("new_snapshots_combo")
+        self.new_snapshots_combo.addItems((FULL, COMPACT))
+        self.new_snapshots_combo.setToolTip(
+            "How new Snapshots and Latest are saved: Full keeps the pressure fields observation planes need, "
+            "Compact drops them"
+        )
+        self.new_snapshots_combo.currentTextChanged.connect(self._on_new_snapshots_changed)
+        settings = QHBoxLayout()
+        settings.setContentsMargins(4, 2, 4, 2)
+        label = QLabel("New snapshots:", self)
+        label.setBuddy(self.new_snapshots_combo)
+        settings.addWidget(label)
+        settings.addWidget(self.new_snapshots_combo)
+        settings.addStretch(1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(settings)
         layout.addWidget(self.tree)
 
         controller.changed.connect(self.refresh)
@@ -108,6 +182,23 @@ class SnapshotsPanel(QWidget):
         except KeyError:
             return None
 
+    def current_group(self) -> SnapshotGroup | None:
+        item = self.tree.currentItem()
+        item_id = None if item is None else item.data(NAME_COLUMN, ID_ROLE)
+        try:
+            return None if item_id is None else self.controller.snapshots.group(item_id)
+        except KeyError:
+            return None
+
+    def context_menu_actions(self, item: QTreeWidgetItem) -> list[QAction]:
+        """Actions offered for a row: groups can be renamed and ungrouped but never deleted."""
+        try:
+            self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
+        except KeyError:
+            actions = [self.rename_action, self.delete_action, self.new_group_action]
+            return [*actions, self.reduce_action] if self.reduce_action.isEnabled() else actions
+        return [self.rename_action, self.ungroup_action]
+
     # -- rendering ----------------------------------------------------------
 
     def refresh(self) -> None:
@@ -116,6 +207,7 @@ class SnapshotsPanel(QWidget):
         snapshots = self.controller.snapshots
         self._refreshing = True
         try:
+            self.new_snapshots_combo.setCurrentText(COMPACT if snapshots.compact_new_snapshots else FULL)
             if self._row_ids() == self._list_ids():
                 # Same rows: update them in place, which is safe from inside an item's own signal.
                 for item in self._all_items():
@@ -173,12 +265,19 @@ class SnapshotsPanel(QWidget):
         except KeyError:
             group = snapshots.group(item_id)
             row.setText(NAME_COLUMN, group.name)
+            row.setFlags(
+                Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsEditable
+                | Qt.ItemFlag.ItemIsDragEnabled
+                | Qt.ItemFlag.ItemIsDropEnabled
+            )
             row.setExpanded(not group.folded)
             return
         row.setText(NAME_COLUMN, entry.name)
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if not entry.is_latest:
-            flags |= Qt.ItemFlag.ItemIsEditable
+            flags |= Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled
         is_main = snapshots.main is entry
         # Qt's user-checkable flag is per row: every row but Main's can be ticked Main, so its Overlay box is
         # clickable too; a refused Overlay tick (Overlay cap) is reverted by the refresh in _on_item_changed.
@@ -195,13 +294,15 @@ class SnapshotsPanel(QWidget):
             row.setToolTip(OVERLAY_COLUMN, OVERLAY_LIMIT_TOOLTIP)
         else:
             row.setToolTip(OVERLAY_COLUMN, "Overlay: draw over Main")
-        if entry.is_latest:
-            row.setToolTip(NAME_COLUMN, "Latest: the most recent solve")
+        name_tips = ["Latest: the most recent solve"] if entry.is_latest else []
+        if entry.content.compact:
+            name_tips.append(COMPACT_TOOLTIP)
+        row.setToolTip(NAME_COLUMN, "\n".join(name_tips))
 
     def _group_row(self, group: SnapshotGroup) -> QTreeWidgetItem:
-        row = QTreeWidgetItem([group.name, "", "", ""])
+        row = QTreeWidgetItem(["", "", "", ""])
         row.setData(NAME_COLUMN, ID_ROLE, group.id)
-        row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self._update_row(row)
         return row
 
     def _all_items(self):
@@ -214,8 +315,11 @@ class SnapshotsPanel(QWidget):
     def _update_actions(self) -> None:
         entry = self.current_entry()
         main = self.controller.snapshots.main
-        self.rename_action.setEnabled(entry is not None and not entry.is_latest)
+        group = self.current_group()
+        self.rename_action.setEnabled(group is not None or (entry is not None and not entry.is_latest))
+        self.ungroup_action.setEnabled(group is not None)
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
+        self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
 
     # -- user actions ---------------------------------------------------------
 
@@ -239,12 +343,28 @@ class SnapshotsPanel(QWidget):
         except SnapshotRuleError:
             self.refresh()
 
+    def _reduce_current(self) -> None:
+        entry = self.current_entry()
+        if entry is None:
+            return
+        try:
+            self.controller.reduce_to_compact(entry.id)
+        except SnapshotRuleError:
+            pass
+        self.refresh()
+
+    def _on_new_snapshots_changed(self, text: str) -> None:
+        if not self._refreshing:
+            self.controller.set_compact_new_snapshots(text == COMPACT)
+
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._refreshing:
             return
         entry_id = item.data(NAME_COLUMN, ID_ROLE)
         try:
-            if column == NAME_COLUMN:
+            if column == NAME_COLUMN and self._is_group_row(item):
+                self.controller.rename_group(entry_id, item.text(NAME_COLUMN))
+            elif column == NAME_COLUMN:
                 self.controller.rename(entry_id, item.text(NAME_COLUMN))
             elif column == OVERLAY_COLUMN:
                 self.controller.set_overlay(entry_id, item.checkState(OVERLAY_COLUMN) == Qt.CheckState.Checked)
@@ -257,6 +377,40 @@ class SnapshotsPanel(QWidget):
         # Re-render so a refused or empty edit shows the list's state again (a no-op edit emits nothing).
         self.refresh()
 
+    def _new_group(self) -> None:
+        entry = self.current_entry()
+        members = () if entry is None or entry.is_latest else (entry.id,)
+        group = self.controller.create_group(NEW_GROUP_NAME, members)
+        item = self.item_for(group.id)
+        if item is not None:
+            self.tree.setCurrentItem(item)
+            self.tree.editItem(item, NAME_COLUMN)
+
+    def _ungroup_current(self) -> None:
+        group = self.current_group()
+        if group is not None:
+            self.controller.ungroup(group.id)
+
+    def _on_folded(self, item: QTreeWidgetItem, folded: bool) -> None:
+        if not self._refreshing and self._is_group_row(item):
+            self.controller.set_group_folded(item.data(NAME_COLUMN, ID_ROLE), folded)
+
+    def _on_drop(self, dragged: QTreeWidgetItem, target: QTreeWidgetItem | None, where: str) -> bool:
+        """Turn a drop into a list move; False when the list rules refuse it."""
+        target_id = None if target is None else target.data(NAME_COLUMN, ID_ROLE)
+        try:
+            self.controller.move_relative(dragged.data(NAME_COLUMN, ID_ROLE), target_id, where)
+        except (SnapshotRuleError, KeyError):
+            return False
+        return True
+
+    def _is_group_row(self, item: QTreeWidgetItem) -> bool:
+        try:
+            self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
+        except KeyError:
+            return False
+        return True
+
     def _on_main_ticked(self, entry_id: str, checked: bool) -> None:
         """Ticking makes the entry Main; Main can't be unticked (the refresh after this restores the tick)."""
         if checked:
@@ -268,6 +422,5 @@ class SnapshotsPanel(QWidget):
             return
         self.tree.setCurrentItem(item)
         menu = QMenu(self)
-        menu.addAction(self.rename_action)
-        menu.addAction(self.delete_action)
+        menu.addActions(self.context_menu_actions(item))
         menu.exec(self.tree.viewport().mapToGlobal(position))

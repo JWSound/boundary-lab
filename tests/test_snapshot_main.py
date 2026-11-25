@@ -203,3 +203,4 @@ def test_observation_planes_show_a_full_main_and_explain_a_compact_one(main_wind
     _tick_main(main_window, latest)
     assert preview.observation_plane_message is None
     assert preview.observation_plane_results.run_id == latest.content.results["solved_system"].run_id
+
