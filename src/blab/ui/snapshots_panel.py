@@ -6,8 +6,8 @@ forwards user actions to it; it rebuilds itself whenever the controller emits ``
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QAction, QDropEvent, QKeySequence
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtGui import QAction, QDropEvent, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMenu,
+    QPushButton,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -24,7 +25,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from blab.snapshots import MAX_OVERLAYS, DropPosition, SnapshotEntry, SnapshotGroup, SnapshotRuleError
+from blab.measurements.resampling import NoteKind
+from blab.snapshots import (
+    MAX_OVERLAYS,
+    DropPosition,
+    SnapshotEntry,
+    SnapshotGroup,
+    SnapshotRuleError,
+)
 
 NAME_COLUMN = 0
 MAIN_COLUMN = 1
@@ -38,6 +46,9 @@ NEW_GROUP_NAME = "Group"
 FULL = "Full"
 COMPACT = "Compact"
 COMPACT_TOOLTIP = "Compact: no pressure fields (observation planes need a Full snapshot)"
+ADD_MEASUREMENT_TEXT = "Add Measurement Data…"
+ADD_MEASUREMENT_DISABLED_TOOLTIP = "Solve first or open a project with results"
+ADD_MEASUREMENT_TOOLTIP = "Import measured polar responses as a Measurement, with an entry's channel settings"
 
 
 class _OverlayBoxDelegate(QStyledItemDelegate):
@@ -105,6 +116,11 @@ class _SnapshotsTree(QTreeWidget):
 class SnapshotsPanel(QWidget):
     """Tree of the Snapshot list: name (inline rename), Main, Overlay and Latest's copy button."""
 
+    #: The "Add Measurement Data…" button was clicked; the window opens the pop-up.
+    add_measurement_requested = Signal()
+    #: Edit… on a Measurement (its entry id); the window reopens the pop-up for it.
+    edit_measurement_requested = Signal(str)
+
     def __init__(self, controller, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.controller = controller
@@ -169,6 +185,9 @@ class SnapshotsPanel(QWidget):
             "Replace the project's generator designs, imported meshes, physical system and channel settings"
         )
         self.restore_action.triggered.connect(self._restore_current)
+        self.edit_measurement_action = QAction("Edit…", self)
+        self.edit_measurement_action.setToolTip("Change this Measurement's channels, settings and files")
+        self.edit_measurement_action.triggered.connect(self._edit_current_measurement)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         self.new_snapshots_combo = QComboBox(self)
@@ -191,6 +210,10 @@ class SnapshotsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(settings)
         layout.addWidget(self.tree)
+        self.add_measurement_button = QPushButton(ADD_MEASUREMENT_TEXT, self)
+        self.add_measurement_button.setObjectName("add_measurement_button")
+        self.add_measurement_button.clicked.connect(self.add_measurement_requested)
+        layout.addWidget(self.add_measurement_button)
 
         controller.changed.connect(self.refresh)
         self.refresh()
@@ -240,6 +263,8 @@ class SnapshotsPanel(QWidget):
             self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
         except KeyError:
             actions = [self.rename_action, self.delete_action, self.new_group_action]
+            if self.controller.snapshots.entry(item.data(NAME_COLUMN, ID_ROLE)).is_measurement:
+                return [self.edit_measurement_action, *actions]
             if self.reduce_action.isEnabled():
                 actions.append(self.reduce_action)
             return [*actions, self.restore_action]
@@ -343,9 +368,15 @@ class SnapshotsPanel(QWidget):
         else:
             row.setToolTip(OVERLAY_COLUMN, "Overlay: draw over Main")
         name_tips = ["Latest: the most recent solve"] if entry.is_latest else []
-        if entry.content.compact:
+        if entry.is_measurement:
+            name_tips.extend(_measurement_tooltip_lines(entry))
+        elif entry.content.compact:
             name_tips.append(COMPACT_TOOLTIP)
         row.setToolTip(NAME_COLUMN, "\n".join(name_tips))
+        row.setIcon(NAME_COLUMN, self._measurement_icon() if entry.is_measurement else QIcon())
+
+    def _measurement_icon(self) -> QIcon:
+        return self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)
 
     def _group_row(self, group: SnapshotGroup) -> QTreeWidgetItem:
         row = QTreeWidgetItem(["", "", "", ""])
@@ -367,8 +398,16 @@ class SnapshotsPanel(QWidget):
         self.rename_action.setEnabled(group is not None or (entry is not None and not entry.is_latest))
         self.ungroup_action.setEnabled(group is not None)
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
-        self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
+        self.reduce_action.setEnabled(
+            entry is not None and not entry.is_latest and not entry.content.compact and not entry.is_measurement
+        )
         self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
+        self.edit_measurement_action.setEnabled(entry is not None and entry.is_measurement)
+        has_entries = bool(self.controller.snapshots.entries_in_list_order())
+        self.add_measurement_button.setEnabled(has_entries)
+        self.add_measurement_button.setToolTip(
+            ADD_MEASUREMENT_TOOLTIP if has_entries else ADD_MEASUREMENT_DISABLED_TOOLTIP
+        )
 
     # -- user actions ---------------------------------------------------------
 
@@ -377,6 +416,11 @@ class SnapshotsPanel(QWidget):
         item = self.item_for(entry.id)
         if item is not None:
             self.tree.setCurrentItem(item)
+
+    def _edit_current_measurement(self) -> None:
+        entry = self.current_entry()
+        if entry is not None and entry.is_measurement:
+            self.edit_measurement_requested.emit(entry.id)
 
     def _rename_current(self) -> None:
         item = self.tree.currentItem()
@@ -478,3 +522,12 @@ class SnapshotsPanel(QWidget):
         menu = QMenu(self)
         menu.addActions(self.context_menu_actions(item))
         menu.exec(self.tree.viewport().mapToGlobal(position))
+
+
+def _measurement_tooltip_lines(entry: SnapshotEntry) -> list[str]:
+    """Where the Measurement's channel settings come from, then each plane taken from the other plane."""
+    lines = [f"Channel settings from '{entry.content.measurement.source_name}'"]
+    notes = getattr(entry.content.results.get("live_dataset"), "channel_notes", {})
+    for channel, channel_notes in notes.items():
+        lines.extend(f"{channel}: {note}" for note in channel_notes if note.kind is NoteKind.SUBSTITUTED)
+    return lines

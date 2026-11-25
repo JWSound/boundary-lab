@@ -113,6 +113,26 @@ def neutralized(channel: ChannelConfig, applied: Iterable[ChannelSetting]) -> Ch
     )
 
 
+def with_settings_from(
+    channel: ChannelConfig, source: ChannelConfig, settings: Iterable[ChannelSetting]
+) -> ChannelConfig:
+    """``channel`` with the given settings copied from ``source``; every other setting is kept."""
+
+    settings = frozenset(settings)
+    changes: dict[str, Any] = {}
+    if ChannelSetting.HPF in settings:
+        changes["hpf"] = replace(source.hpf)
+    if ChannelSetting.LPF in settings:
+        changes["lpf"] = replace(source.lpf)
+    if ChannelSetting.TRIM in settings:
+        changes["level_db"] = source.level_db
+    if ChannelSetting.DELAY in settings:
+        changes["delay_ms"] = source.delay_ms
+    if ChannelSetting.POLARITY in settings:
+        changes["polarity"] = source.polarity
+    return replace(channel, **changes)
+
+
 def channel_configs_to_json(channels: Iterable[ChannelConfig]) -> list[dict[str, Any]]:
     """Channel settings in their given order (``channel_configs_from_payload`` would sort them by name)."""
 
