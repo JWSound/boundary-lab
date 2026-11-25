@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from blab.ui.application_state import OperationPhase, solve_invalidation_policy
+from blab.ui.application_state import OperationPhase
 
 #: Invalidations after which the plots stay empty instead of showing Main again: a new or opened project
 #: (the list is replaced; opening shows Main afterwards), and channel settings Latest can't be
@@ -91,13 +91,11 @@ class StateSyncMixin:
 
     @Slot(str)
     def _on_solve_results_invalidated(self, reason: str) -> None:
-        policy = solve_invalidation_policy(reason)
-        if policy.clear_solve_results:
-            self.clear_plots()
-            self.set_max_spl_available(bool(self.max_spl_channel_names()))
-            if reason not in _RESULTS_FOLLOW_INPUTS:
-                # Changed inputs don't touch Latest or the Snapshots: the plots keep showing Main.
-                self._display_main()
+        self.clear_plots()
+        self.set_max_spl_available(bool(self.max_spl_channel_names()))
+        if reason not in _RESULTS_FOLLOW_INPUTS:
+            # Changed inputs don't touch Latest or the Snapshots: the plots keep showing Main.
+            self._display_main()
 
     def _has_solved_data(self) -> bool:
         return self._solve_session().has_solved_data()

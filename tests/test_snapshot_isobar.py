@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES
 from blab.ui.snapshots_panel import OVERLAY_COLUMN
 from fake_solve import drop_previous_snapshot, fake_solve
+from plot_mouse import press_right, release_right
 
 ISOBARS = ("horizontal_isobar", "vertical_isobar")
 
@@ -152,3 +153,45 @@ def test_png_export_title_names_the_overlay_shown(main_window, tmp_path, monkeyp
     np.testing.assert_allclose(
         main_window.horizontal_plot._mesh_values_db, _isobar_db(main_window, wide, "horizontal_db"), atol=1e-5
     )
+
+
+def test_the_dropdown_lists_main_alone_whenever_there_are_results(main_window, monkeypatch) -> None:
+    _show_isobars(main_window, monkeypatch)
+    horizontal = main_window.horizontal_plot
+    assert horizontal.entry_selector.isHidden()
+
+    fake_solve(main_window)
+
+    latest = main_window.snapshots.snapshots.latest
+    for canvas in (horizontal, main_window.vertical_plot):
+        assert not canvas.entry_selector.isHidden()
+        assert _names(canvas) == [latest.name]
+
+    main_window.snapshots.reset()  # what a new project does to the list
+    assert horizontal.entry_selector.isHidden()
+
+
+def test_right_click_hold_on_an_isobar_plot_shows_overlay_1(main_window, monkeypatch) -> None:
+    _show_isobars(main_window, monkeypatch)
+    wide = _snapshot(main_window, "Wide", 0.3 - 0.3j)
+    narrow = _snapshot(main_window, "Narrow", 0.05 - 0.05j)
+    fake_solve(main_window, off_axis=0.1 - 0.1j)
+    drop_previous_snapshot(main_window)
+    _tick_overlay(main_window, wide)
+    _tick_overlay(main_window, narrow)
+    horizontal = main_window.horizontal_plot
+    overlay_1 = main_window.snapshots.snapshots.overlays_in_list_order()[0]
+    assert horizontal.toolTip()
+    horizontal.entry_selector.setCurrentIndex(2)  # shows Overlay 2
+    shown = horizontal._mesh_values_db.copy()
+    assert not np.allclose(shown, _isobar_db(main_window, overlay_1, "horizontal_db"))
+
+    press_right(horizontal)
+    np.testing.assert_allclose(
+        horizontal._mesh_values_db, _isobar_db(main_window, overlay_1, "horizontal_db"), atol=1e-5
+    )
+    assert _dock_label(main_window, "horizontal_isobar") == f"Horizontal Isobar – {overlay_1.name}"
+
+    release_right(horizontal)
+    np.testing.assert_allclose(horizontal._mesh_values_db, shown, atol=1e-5)
+    assert _dock_label(main_window, "horizontal_isobar") == f"Horizontal Isobar – {horizontal.selected_entry_name}"

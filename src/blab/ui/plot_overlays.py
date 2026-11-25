@@ -129,7 +129,7 @@ class OverlayDrawingMixin:
             replace(overlay, state=self._normalized_overlay_state(overlay.state)) for overlay in overlays
         )
         self.setToolTip(HOLD_TOOLTIP if overlays else "")
-        if self._hold_active:
+        if self.is_holding:
             self._end_hold()
             return
         state = self._plot_state
@@ -149,7 +149,7 @@ class OverlayDrawingMixin:
 
     def _drawn_overlays(self) -> tuple[PlotOverlay, ...]:
         """The Overlays drawn now: none while a hold draws Overlay 1 as Main."""
-        return () if self._is_holding() else self._overlays
+        return () if self.is_holding else self._overlays
 
     # -- hooks for the canvas ---------------------------------------------------
 

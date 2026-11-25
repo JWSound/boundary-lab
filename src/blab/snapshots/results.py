@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from blab.live import LiveSolveDataset
-from blab.project.result_io import SESSION_FIELDS
+from blab.project.result_io import session_fields
 from blab.solve_results.model import (
     BEM_BOUNDARY_NEUMANN_ID,
     BEM_BOUNDARY_PRESSURE_ID,
@@ -22,8 +22,7 @@ PRESSURE_FIELD_IDS = frozenset({FEM_NODAL_PRESSURE_ID, BEM_BOUNDARY_PRESSURE_ID,
 def session_results(session: Any) -> dict[str, Any]:
     """The ``SESSION_FIELDS`` of a session object or mapping, with its own live dataset."""
 
-    get = session.get if isinstance(session, Mapping) else lambda name: getattr(session, name, None)
-    return copy_results({name: get(name) for name in SESSION_FIELDS})
+    return copy_results(session_fields(session))
 
 
 def copy_results(results: Mapping[str, Any]) -> dict[str, Any]:

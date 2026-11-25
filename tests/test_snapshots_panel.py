@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt
@@ -13,7 +12,7 @@ from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
 from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
 from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN, OVERLAY_COLUMN
-from fake_solve import drop_previous_snapshot, fake_solve
+from fake_solve import drop_previous_snapshot, fake_solve, open_project
 
 
 def test_snapshots_panel_docks_and_toggles_from_the_view_menu(main_window) -> None:
@@ -140,16 +139,10 @@ def _save_as(main_window, monkeypatch, path, include_results=True) -> None:
     assert main_window.project_workflow.save_project_as()
 
 
-def _reopen(main_window, path, *, background=False) -> None:
-    workflow = main_window.project_workflow
-    workflow.new_project()
+def _reopen(main_window, path) -> None:
+    main_window.project_workflow.new_project()
     assert main_window.snapshots_panel.row_names() == []
-    if not background:
-        workflow._preparations = None
-    workflow.open_recent_project(path)
-    deadline = monotonic() + 5
-    while main_window.preparations.active and monotonic() < deadline:
-        QTest.qWait(10)
+    open_project(main_window, path)
     assert main_window.project_session.path == path
 
 
@@ -176,7 +169,7 @@ def test_solve_copy_rename_save_and_reopen_restores_the_list(main_window, monkey
     assert workflow.has_unsaved_project_changes()
     panel.item_for(second.id).setText(NAME_COLUMN, "Wide")
     assert workflow.save_project()
-    _reopen(main_window, path, background=True)
+    _reopen(main_window, path)
 
     snapshots = main_window.snapshots.snapshots
     assert panel.row_names() == names
@@ -261,3 +254,32 @@ def test_reduce_to_compact_is_offered_only_on_full_snapshots(main_window) -> Non
         ProjectionOptions(2, 2, None, 0, 0, 0, 0, -60, 0),
     )
     assert projection.response is not None and projection.isobar is not None
+
+
+def test_overlay_boxes_beyond_the_fourth_are_disabled(main_window) -> None:
+    panel = main_window.snapshots_panel
+    fake_solve(main_window)
+    for _ in range(5):
+        panel.copy_button.click()
+    entries = main_window.snapshots.snapshots.entries_in_list_order()
+    for entry in entries[1:5]:
+        main_window.snapshots.set_overlay(entry.id, True)
+    capped = panel.item_for(entries[5].id)
+    changes = []
+    panel.tree.itemChanged.connect(lambda item, column: changes.append(column))
+
+    assert not panel.overlay_box_enabled(entries[5].id)
+    assert panel.overlay_box_enabled(entries[4].id)
+    assert capped.toolTip(OVERLAY_COLUMN) == "At most 4 Overlays"
+    panel.tree.setCurrentItem(capped, OVERLAY_COLUMN)
+    QTest.keyClick(panel.tree, Qt.Key.Key_Space)
+    assert changes == []
+    assert capped.checkState(OVERLAY_COLUMN) == Qt.CheckState.Unchecked
+
+    # Its Main box stays clickable, and freeing an Overlay enables the box again.
+    assert capped.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    main_window.snapshots.set_overlay(entries[4].id, False)
+    assert panel.overlay_box_enabled(entries[5].id)
+    panel.tree.setCurrentItem(panel.item_for(entries[5].id), OVERLAY_COLUMN)
+    QTest.keyClick(panel.tree, Qt.Key.Key_Space)
+    assert main_window.snapshots.snapshots.is_overlay(entries[5].id)

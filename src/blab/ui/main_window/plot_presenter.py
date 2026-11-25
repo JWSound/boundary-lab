@@ -6,6 +6,20 @@ from PySide6.QtCore import QTimer, Slot
 
 from blab.max_spl import max_spl_limits_from_payload, max_spl_limits_payload
 from blab.spinorama import compute_spinorama_from_planes
+from blab.ui.main_window.canvas_states import (
+    draw_isobar_state,
+    electrical_impedance_state,
+    excursion_state,
+    group_delay_state,
+    impedance_state,
+    interface_radiation_state,
+    interface_velocity_state,
+    isobar_state,
+    max_spl_state,
+    on_axis_state,
+    real_input_power_state,
+    selected_isobar_channels,
+)
 from blab.ui.main_window.plot_controls import contour_controls
 from blab.ui.main_window_widgets import (
     PlotEntry,
@@ -299,9 +313,7 @@ class PlotPresenterMixin:
         isobar = dataset.isobar
         basis = None if isobar is None else isobar.channel_basis
         canvas.set_channel_names(() if basis is None else basis.names)
-        if basis is None:
-            return isobar
-        return isobar.select_channels(frozenset(name for name in basis.names if canvas.is_series_visible(name)))
+        return selected_isobar_channels(canvas, isobar)
 
     def _update_horizontal_plot(self, dataset: VisualizationProjection) -> None:
         self._draw_isobar(self.horizontal_plot, dataset, "horizontal_db")
@@ -314,112 +326,56 @@ class PlotPresenterMixin:
         shown, overlay = self._isobar_dataset(canvas, dataset)
         isobar = None if shown is None else self._selected_isobar(canvas, shown)
         if isobar is None:
-            canvas._draw_empty()
+            canvas.show_empty()
             return
         final = overlay or self.solve_session.use_final_isobar_resolution
-        canvas.update_plot(
-            isobar.freq_hz,
-            isobar.angle_deg,
-            getattr(isobar, attribute),
-            isobar.clip_min_db,
-            isobar.clip_max_db,
+        state = isobar_state(
+            isobar,
+            attribute,
             shading=FINAL_ISOBAR_SHADING if final else LIVE_ISOBAR_SHADING,
             contour_step_db=self.preferences.isobar_contour_step_db,
         )
+        draw_isobar_state(canvas, state)
 
     def _update_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        if dataset.impedance is None:
-            self.impedance_plot._draw_empty()
-            return
-        impedance = dataset.impedance
-        self.impedance_plot.update_plot(
-            impedance.freq_hz,
-            impedance.radiator_names,
-            impedance.real,
-            impedance.imaginary,
-        )
+        self._draw_curve_state(self.impedance_plot, impedance_state(dataset))
 
     def _update_on_axis_plot(self, dataset: VisualizationProjection) -> None:
-        if dataset.response is None:
-            self.on_axis_plot._draw_empty()
-            return
-        response = dataset.response
-        self.on_axis_plot.update_plot(
-            response.freq_hz,
-            response.angle_deg,
-            response.horizontal_spl_db,
-            response.channel_on_axis_names,
-            response.channel_on_axis_spl_db,
-            response.on_axis_phase_deg,
-            response.channel_on_axis_phase_deg,
-        )
+        self._draw_curve_state(self.on_axis_plot, on_axis_state(dataset))
 
     def _update_real_input_power_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.real_input_power_plot, dataset.real_input_power)
+        self._update_frequency_trace_plot(self.real_input_power_plot, real_input_power_state(dataset))
 
     def _update_interface_radiation_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_radiation_plot, dataset.interface_radiation)
+        self._update_frequency_trace_plot(self.interface_radiation_plot, interface_radiation_state(dataset))
 
     def _update_interface_velocity_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_velocity_plot, dataset.interface_velocity)
+        self._update_frequency_trace_plot(self.interface_velocity_plot, interface_velocity_state(dataset))
 
-    @staticmethod
-    def _update_frequency_trace_plot(canvas, data) -> None:
-        canvas.setEnabled(data is not None)
-        if data is None:
-            if canvas._plot_state is not None:
-                canvas._draw_empty()
-        else:
-            canvas.update_plot(data.freq_hz, data.trace_names, data.values)
+    @classmethod
+    def _update_frequency_trace_plot(cls, canvas, state) -> None:
+        canvas.setEnabled(state is not None)
+        cls._draw_curve_state(canvas, state, only_if_drawn=True)
 
     def _update_electrical_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        impedance = dataset.electrical_impedance
-        if impedance is None:
-            if self.electrical_impedance_plot._plot_state is not None:
-                self.electrical_impedance_plot._draw_empty()
-            return
-        self.electrical_impedance_plot.update_plot(
-            impedance.freq_hz,
-            impedance.channel_names,
-            impedance.magnitude_ohm,
-            impedance.phase_deg,
-        )
+        self._draw_curve_state(self.electrical_impedance_plot, electrical_impedance_state(dataset), only_if_drawn=True)
 
     def _update_group_delay_plot(self, dataset: VisualizationProjection) -> None:
-        group_delay = dataset.group_delay
-        if group_delay is None:
-            if self.group_delay_plot._plot_state is not None:
-                self.group_delay_plot._draw_empty()
-            return
-        self.group_delay_plot.update_plot(
-            group_delay.freq_hz,
-            group_delay.trace_names,
-            group_delay.group_delay_ms,
-        )
+        self._draw_curve_state(self.group_delay_plot, group_delay_state(dataset), only_if_drawn=True)
 
     def _update_excursion_plot(self, dataset: VisualizationProjection) -> None:
-        excursion = dataset.excursion
-        if excursion is None:
-            if self.excursion_plot._plot_state is not None:
-                self.excursion_plot._draw_empty()
-            return
-        self.excursion_plot.update_plot(
-            excursion.freq_hz,
-            excursion.transducer_names,
-            excursion.excursion_mm,
-        )
+        self._draw_curve_state(self.excursion_plot, excursion_state(dataset), only_if_drawn=True)
 
     def _update_max_spl_plot(self, dataset: VisualizationProjection) -> None:
-        maximum = dataset.max_spl
-        if maximum is None:
-            if self.max_spl_plot._plot_state is not None:
-                self.max_spl_plot._draw_empty()
-            return
-        self.max_spl_plot.update_plot(
-            maximum.freq_hz,
-            maximum.channel_names,
-            maximum.spl_db,
-        )
+        self._draw_curve_state(self.max_spl_plot, max_spl_state(dataset), only_if_drawn=True)
+
+    @staticmethod
+    def _draw_curve_state(canvas, state, *, only_if_drawn: bool = False) -> None:
+        """Draw a :mod:`canvas_states` state, or an empty plot without one."""
+        if state is None:
+            canvas.show_empty(only_if_drawn=only_if_drawn)
+        else:
+            canvas.update_plot(*state)
 
     @Slot()
     def calculate_max_spl(self) -> None:
@@ -445,7 +401,7 @@ class PlotPresenterMixin:
             self.show_status("Maximum SPL configuration updated")
             return
         if not session.max_spl_requested:
-            self.max_spl_plot._draw_empty()
+            self.max_spl_plot.show_empty()
             self.set_max_spl_export_available(False)
             self.show_status("Maximum SPL configuration updated; all channels disabled")
             return
@@ -460,7 +416,7 @@ class PlotPresenterMixin:
 
     def _update_spinorama_plot(self, dataset: VisualizationProjection) -> None:
         if dataset.response is None:
-            self.spinorama_plot._draw_empty()
+            self.spinorama_plot.show_empty()
             return
         self.set_spherical_spin_available(dataset.spinorama_spherical is not None)
         self.spinorama_plot.update_curves(self._spinorama_curves_for_projection(dataset))

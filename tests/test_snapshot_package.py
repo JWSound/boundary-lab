@@ -3,7 +3,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from zipfile import ZipFile
 
 import numpy as np
@@ -13,7 +13,7 @@ from blab.config import ChannelConfig, CrossoverConfig
 from blab.live import LiveSolveDataset
 from blab.project.io import PROJECT_SCHEMA_VERSION
 from blab.project.package import read_package, read_project_package, write_package
-from blab.project.result_io import SESSION_FIELDS, write_session
+from blab.project.result_io import SESSION_FIELDS, read_session, write_session
 from blab.snapshots import SnapshotContent, SnapshotList
 from blab.snapshots.store import SnapshotStore
 from blab.solve_results.model import (
@@ -26,6 +26,7 @@ from blab.solve_results.model import (
     SolveProvenance,
 )
 from blab.solvers.base import FrequencyResult
+from blab.ui.main_window.snapshots import SnapshotsController
 
 
 def _session(scale=1.0):
@@ -144,7 +145,7 @@ def test_existing_callers_read_latest_results_from_a_version_2_package(tmp_path)
     assert include and session["solved_system"].run_id == "run-3.0"
 
 
-def test_a_version_1_package_loads_its_results_as_latest(tmp_path):
+def test_a_version_1_package_loads_its_results_as_latest_with_unknown_inputs(tmp_path):
     mesh, payload = _project(tmp_path)
     path = tmp_path / "old.blab"
     project = dict(payload, imported_meshes=[{"source_file": "assets/0/design.msh"}])
@@ -162,8 +163,12 @@ def test_a_version_1_package_loads_its_results_as_latest(tmp_path):
     assert latest.is_latest and loaded.snapshots.main is latest
     assert latest.content.results["solved_system"].run_id == "run-1.0"
     assert latest.content.channel_configs[0].level_db == -2.0
-    materialized = store.materialize(latest.content.inputs)
-    assert Path(materialized["imported_meshes"][0]["source_file"]).read_bytes() == b"mesh v1"
+    # The package's current files need not be what was solved: its inputs are unknown, not restorable.
+    assert latest.content.inputs is None
+    assert store.stored_hashes() == frozenset()
+    controller = SnapshotsController(None, project_payload=dict, restore_inputs=lambda *_args: True)
+    controller.reset(loaded.snapshots, store)
+    assert not controller.can_restore_inputs(latest.id)
 
 
 def test_a_package_saved_without_results_has_an_empty_list(tmp_path):
@@ -278,3 +283,32 @@ def _large_session():
     large = replace(quantity, values=noise)
     session.solved_system = replace(solved, quantities=solved.quantities | {BEM_BOUNDARY_PRESSURE_ID: large})
     return session
+
+
+def test_a_packaged_file_that_does_not_match_its_hash_is_refused_and_not_stored(tmp_path):
+    _, payload = _project(tmp_path)
+    source_store = SnapshotStore(tmp_path / "source-store")
+    snapshots = SnapshotList()
+    snapshots.set_latest(SnapshotContent.from_session(source_store.capture_inputs(payload), _session(), ()))
+    path = write_package(tmp_path / "design.blab", payload, True, snapshots=snapshots, store=source_store)
+    tampered = tmp_path / "tampered.blab"
+    with ZipFile(path) as original, ZipFile(tampered, "w") as copy:
+        for info in original.infolist():
+            data = original.read(info)
+            copy.writestr(info, b"corrupted" if info.filename.startswith("store/") else data)
+
+    store = SnapshotStore(tmp_path / "store")
+    with pytest.raises(ValueError, match="does not match its hash"):
+        read_project_package(tampered, store=store)
+    assert store.stored_hashes() == frozenset()
+
+
+def test_a_session_given_as_any_mapping_round_trips(tmp_path):
+    session = _session(2.0)
+    mapping = MappingProxyType({name: getattr(session, name) for name in SESSION_FIELDS})
+    path = tmp_path / "mapping.blab"
+    with ZipFile(path, "w") as archive:
+        write_session(archive, mapping, lambda name: name)
+    with ZipFile(path) as archive:
+        restored = read_session(archive, lambda name: name)
+    assert restored["solved_system"].run_id == "run-2.0"

@@ -6,7 +6,7 @@ forwards user actions to it; it rebuilds itself whenever the controller emits ``
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QAction, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMenu,
+    QStyle,
+    QStyledItemDelegate,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -22,18 +24,47 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from blab.snapshots import MAX_OVERLAYS, SnapshotEntry, SnapshotGroup, SnapshotRuleError
+from blab.snapshots import MAX_OVERLAYS, DropPosition, SnapshotEntry, SnapshotGroup, SnapshotRuleError
 
 NAME_COLUMN = 0
 MAIN_COLUMN = 1
 OVERLAY_COLUMN = 2
 ACTION_COLUMN = 3
 ID_ROLE = Qt.ItemDataRole.UserRole
+#: On the Overlay column: whether that row's Overlay box can be ticked (Qt's checkable flag is per row).
+OVERLAY_ENABLED_ROLE = Qt.ItemDataRole.UserRole + 1
 OVERLAY_LIMIT_TOOLTIP = f"At most {MAX_OVERLAYS} Overlays"
 NEW_GROUP_NAME = "Group"
 FULL = "Full"
 COMPACT = "Compact"
 COMPACT_TOOLTIP = "Compact: no pressure fields (observation planes need a Full snapshot)"
+
+
+class _OverlayBoxDelegate(QStyledItemDelegate):
+    """Draws a row's Overlay box disabled and ignores clicks and keys on it while it can't be ticked."""
+
+    _INPUT_EVENTS = frozenset(
+        {
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.KeyPress,
+        }
+    )
+
+    @staticmethod
+    def _enabled(index) -> bool:
+        return index.data(OVERLAY_ENABLED_ROLE) is not False
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802 - Qt override
+        super().initStyleOption(option, index)
+        if not self._enabled(index):
+            option.state &= ~QStyle.StateFlag.State_Enabled
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802 - Qt override
+        if not self._enabled(index) and event.type() in self._INPUT_EVENTS:
+            return True
+        return super().editorEvent(event, model, option, index)
 
 
 class _SnapshotsTree(QTreeWidget):
@@ -56,19 +87,19 @@ class _SnapshotsTree(QTreeWidget):
         else:
             event.ignore()
 
-    def _drop_place(self, position: QPoint) -> tuple[QTreeWidgetItem | None, str]:
+    def _drop_place(self, position: QPoint) -> tuple[QTreeWidgetItem | None, DropPosition]:
         target = self.itemAt(position)
         if target is None:
-            return None, "after"
+            return None, DropPosition.AFTER
         rect = self.visualItemRect(target)
         margin = max(2, rect.height() // 4)
         if position.y() - rect.top() < margin:
-            return target, "before"
+            return target, DropPosition.BEFORE
         if rect.bottom() - position.y() < margin:
-            return target, "after"
+            return target, DropPosition.AFTER
         if target.flags() & Qt.ItemFlag.ItemIsDropEnabled:
-            return target, "into"
-        return target, "before" if position.y() < rect.center().y() else "after"
+            return target, DropPosition.INTO
+        return target, DropPosition.BEFORE if position.y() < rect.center().y() else DropPosition.AFTER
 
 
 class SnapshotsPanel(QWidget):
@@ -90,6 +121,8 @@ class SnapshotsPanel(QWidget):
         self.tree.setObjectName("snapshots_tree")
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(["Name", "Main", "Overlay", ""])
+        self._overlay_delegate = _OverlayBoxDelegate(self.tree)
+        self.tree.setItemDelegateForColumn(OVERLAY_COLUMN, self._overlay_delegate)
         header = self.tree.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
@@ -175,6 +208,11 @@ class SnapshotsPanel(QWidget):
             if item.data(NAME_COLUMN, ID_ROLE) == item_id:
                 return item
         return None
+
+    def overlay_box_enabled(self, entry_id: str) -> bool:
+        """Whether the entry's Overlay box can be ticked or unticked (not Main's, not beyond the cap)."""
+        item = self.item_for(entry_id)
+        return item is not None and item.data(OVERLAY_COLUMN, OVERLAY_ENABLED_ROLE) is not False
 
     def row_names(self) -> list[str]:
         """Names of every row in display order (group members after their group)."""
@@ -287,8 +325,8 @@ class SnapshotsPanel(QWidget):
         if not entry.is_latest:
             flags |= Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled
         is_main = snapshots.main is entry
-        # Qt's user-checkable flag is per row: every row but Main's can be ticked Main, so its Overlay box is
-        # clickable too; a refused Overlay tick (Overlay cap) is reverted by the refresh in _on_item_changed.
+        # Qt's user-checkable flag is per row: every row but Main's can be ticked Main. The Overlay box of a
+        # row that can't be an Overlay is disabled per cell (OVERLAY_ENABLED_ROLE, see _OverlayBoxDelegate).
         if not is_main:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
         row.setFlags(flags)
@@ -296,6 +334,8 @@ class SnapshotsPanel(QWidget):
         row.setCheckState(MAIN_COLUMN, Qt.CheckState.Checked if is_main else Qt.CheckState.Unchecked)
         row.setCheckState(OVERLAY_COLUMN, Qt.CheckState.Checked if is_overlay else Qt.CheckState.Unchecked)
         row.setToolTip(MAIN_COLUMN, "Main: the entry the plots show")
+        overlay_enabled = not is_main and (is_overlay or snapshots.can_add_overlay())
+        row.setData(OVERLAY_COLUMN, OVERLAY_ENABLED_ROLE, overlay_enabled)
         if is_main:
             row.setToolTip(OVERLAY_COLUMN, "Main can't be an Overlay")
         elif not is_overlay and not snapshots.can_add_overlay():
@@ -409,7 +449,7 @@ class SnapshotsPanel(QWidget):
         if not self._refreshing and self._is_group_row(item):
             self.controller.set_group_folded(item.data(NAME_COLUMN, ID_ROLE), folded)
 
-    def _on_drop(self, dragged: QTreeWidgetItem, target: QTreeWidgetItem | None, where: str) -> bool:
+    def _on_drop(self, dragged: QTreeWidgetItem, target: QTreeWidgetItem | None, where: DropPosition) -> bool:
         """Turn a drop into a list move; False when the list rules refuse it."""
         target_id = None if target is None else target.data(NAME_COLUMN, ID_ROLE)
         try:

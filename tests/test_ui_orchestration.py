@@ -9,7 +9,6 @@ from blab.project.model import ImportedMeshState
 from blab.ui.application_state import (
     OperationPhase,
     SolveCompletion,
-    solve_invalidation_policy,
 )
 from blab.ui.mesh_assembly import MeshAssemblyService
 from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
@@ -27,16 +26,6 @@ def _write_triangle_mesh(path: Path, tag: int = 2) -> None:
         file_format="gmsh22",
         binary=False,
     )
-
-
-def test_invalidation_policy_keeps_destructive_rapid_iteration_behavior() -> None:
-    normal = solve_invalidation_policy("geometry_generation_started")
-    project_load = solve_invalidation_policy("project_loaded")
-    unknown = solve_invalidation_policy("future_change")
-
-    assert normal.clear_solve_results is True
-    assert project_load.clear_solve_results is True
-    assert unknown.clear_solve_results is True
 
 
 def test_solve_completion_only_marks_full_frequency_sets_complete() -> None:

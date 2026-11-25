@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -188,6 +189,18 @@ def _grid_bracket(values: np.ndarray, target: float) -> tuple[int, int, float]:
     return left, right, float(np.clip(fraction, 0.0, 1.0))
 
 
+@dataclass(frozen=True)
+class _HoldState:
+    """A right-click hold: the entry shown in place of the plot's own, and the plot state to restore.
+
+    ``shown`` turns true once the held entry is drawn; from then on updates go to ``restore_plot``.
+    """
+
+    entry: str
+    restore_plot: Any | None
+    shown: bool = False
+
+
 class InteractivePlotCanvas(FigureCanvas):
     """Shared mouse lifecycle for plot crosshairs and the right-click hold on Overlay 1."""
 
@@ -220,9 +233,7 @@ class InteractivePlotCanvas(FigureCanvas):
         self._manual_axis_limits: PlotAxisLimits | None = None
         self._automatic_axis_limits_snapshot: PlotAxisLimits | None = None
         self._layout_profile: PlotLayoutProfile | None = None
-        self._hold_restore_plot: Any | None = None
-        self._hold_active = False
-        self._hold_entry: str | None = None
+        self._hold: _HoldState | None = None
         self._displayed_title = title
         self._crosshair_visible = False
         self._crosshair_dragging = False
@@ -242,6 +253,12 @@ class InteractivePlotCanvas(FigureCanvas):
             self._reset_plot_data()
             self._empty_plot_pending = True
             self._redraw_on_show = True
+
+    def show_empty(self, *, only_if_drawn: bool = False) -> None:
+        """Draw the plot without data; ``only_if_drawn`` skips a plot that shows no curves already."""
+        if only_if_drawn and getattr(self, "_plot_state", None) is None:
+            return
+        self._draw_empty()
 
     def _reset_plot_data(self) -> None:
         """Clear subclass data and interactions without rebuilding its axes."""
@@ -389,21 +406,20 @@ class InteractivePlotCanvas(FigureCanvas):
         """The entry name and plot state a right-click hold shows in place of Main, if any."""
         return None
 
-    def _is_holding(self) -> bool:
-        """Whether a right-click hold is drawing another entry in place of Main."""
-        return self._hold_entry is not None
+    @property
+    def is_holding(self) -> bool:
+        """Whether a right-click hold is drawing another entry in place of the plot's own."""
+        return self._hold is not None
 
     def _defer_current_plot_state(self, state: Any) -> bool:
         self._ensure_empty_plot()
-        if not self._hold_active:
+        if self._hold is None or not self._hold.shown:
             return False
-        self._hold_restore_plot = state
+        self._hold = replace(self._hold, restore_plot=state)
         return True
 
     def _reset_hold(self) -> None:
-        self._hold_restore_plot = None
-        self._hold_active = False
-        self._hold_entry = None
+        self._hold = None
 
     def _current_plot_state(self) -> Any | None:
         raise NotImplementedError
@@ -412,16 +428,15 @@ class InteractivePlotCanvas(FigureCanvas):
         raise NotImplementedError
 
     def _on_hold_button_press(self, event) -> None:
-        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT or self._hold_active:
+        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT or self._hold is not None:
             return
         target = self._hold_target()
         if target is None:
             return
         entry_name, state = target
-        self._hold_restore_plot = self._current_plot_state()
-        self._hold_entry = entry_name
+        self._hold = _HoldState(entry_name, self._current_plot_state())
         self._apply_plot_state(state)
-        self._hold_active = True
+        self._hold = replace(self._hold, shown=True)
         self._set_plot_title(f"{self.title} – {entry_name}", pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
@@ -431,9 +446,9 @@ class InteractivePlotCanvas(FigureCanvas):
             self._end_hold()
 
     def _end_hold(self) -> None:
-        if not self._hold_active:
+        if self._hold is None or not self._hold.shown:
             return
-        restore_plot = self._hold_restore_plot
+        restore_plot = self._hold.restore_plot
         self._reset_hold()
         if restore_plot is None:
             self._draw_empty()
@@ -592,6 +607,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._contour_label = None
         self._captured_contours_entry: str | None = None
         self._entries: tuple[tuple[str, str], ...] = ()
+        self._hold_source: Callable[[], tuple[str, Any] | None] | None = None
         self._updating_entries = False
         self._entry_wheel_delta = 0
         self._entry_wheel_panels: list[QWidget] = []
@@ -609,7 +625,10 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._draw_empty()
 
     def set_entries(self, entries) -> None:
-        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed."""
+        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed.
+
+        The dropdown shows whenever an entry is listed (Main alone too) and hides for an empty list.
+        """
         entries = tuple((str(entry_id), str(name)) for entry_id, name in entries)
         if entries == self._entries:
             return
@@ -623,9 +642,19 @@ class IsobarCanvas(InteractivePlotCanvas):
             self.entry_selector.setCurrentIndex(ids.index(previous) if previous in ids else (0 if entries else -1))
         finally:
             self._updating_entries = False
-        self.entry_selector.setVisible(len(entries) > 1)
+        self.entry_selector.setVisible(bool(entries))
         self.entry_selector.adjustSize()
         self._apply_display_title()
+
+    def set_hold_source(self, source: Callable[[], tuple[str, Any] | None] | None) -> None:
+        """``source()`` gives the entry name and plot state a right-click hold shows (Overlay 1), or ``None``.
+
+        It is asked on each press, so an expensive projection is made only when the hold is used.
+        """
+        self._hold_source = source
+
+    def _hold_target(self) -> tuple[str, Any] | None:
+        return None if self._hold_source is None else self._hold_source()
 
     @property
     def selected_entry_id(self) -> str | None:

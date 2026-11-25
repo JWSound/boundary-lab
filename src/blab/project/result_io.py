@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import fields
 from pathlib import Path
 
@@ -57,6 +58,14 @@ SESSION_FIELDS = (
 )
 
 
+def session_fields(session, names=SESSION_FIELDS) -> dict:
+    """``names`` of a solve session given as an object or any mapping; missing fields are ``None``."""
+
+    if isinstance(session, Mapping):
+        return {name: session.get(name) for name in names}
+    return {name: getattr(session, name, None) for name in names}
+
+
 def write_session(archive, session, pack, *, member="results.json", names=SESSION_FIELDS, arrays=None):
     """Write ``names`` of ``session`` (object or mapping) as ``member``.
 
@@ -97,8 +106,7 @@ def write_session(archive, session, pack, *, member="results.json", names=SESSIO
             return [encode(v) for v in value]
         return value
 
-    get = session.get if isinstance(session, dict) else lambda name: getattr(session, name)
-    archive.writestr(member, json.dumps({k: encode(get(k)) for k in names}))
+    archive.writestr(member, json.dumps({k: encode(v) for k, v in session_fields(session, names).items()}))
 
 
 def read_session(archive, unpack, *, member="results.json", names=SESSION_FIELDS):

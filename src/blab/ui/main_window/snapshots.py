@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 
 from blab.channel_synthesis import channel_configs_from_payload
 from blab.snapshots import (
+    DropPosition,
     SnapshotContent,
     SnapshotEntry,
     SnapshotGroup,
@@ -156,7 +157,7 @@ class SnapshotsController(QObject):
     def ungroup(self, group_id: str) -> None:
         self._edit(lambda: self._snapshots.ungroup(group_id))
 
-    def move_relative(self, item_id: str, target_id: str | None, where: str) -> None:
+    def move_relative(self, item_id: str, target_id: str | None, where: DropPosition | str) -> None:
         """Drag and drop: move a row before/after another row or into a group (see ``SnapshotList``)."""
         self._edit(lambda: self._snapshots.move_relative(item_id, target_id, where))
 

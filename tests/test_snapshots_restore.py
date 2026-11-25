@@ -188,3 +188,35 @@ def test_restoring_while_a_snapshot_is_main_leaves_main_and_latest_displays_unch
     _tick_main(main_window, latest)
     assert main_window.displayed_channel_configs() == latest_channels
     np.testing.assert_allclose(_on_axis_db(main_window), latest_db, atol=1e-3)
+
+
+def test_after_restoring_a_snapshot_the_channel_editor_on_latest_shows_and_keeps_latest_settings(
+    main_window, monkeypatch, restore_root, cabinet
+) -> None:
+    """Spec story 18: the editor edits Main's own settings, also when the project's differ after a restore."""
+    main_window._update_project_preferences(normalized_channel_correction=False)
+    _use_imported_mesh(main_window, cabinet, level_db=-6.0)
+    fake_solve(main_window)
+    snapshot = main_window.snapshots.copy_latest()
+    _use_imported_mesh(main_window, cabinet, level_db=0.0)
+    fake_solve(main_window)
+    snapshots = main_window.snapshots.snapshots
+    latest = snapshots.latest
+    for entry in snapshots.entries_in_list_order():
+        entry.content.results["live_dataset"].flat_target_normalization_enabled = False
+    main_window.live_dataset.flat_target_normalization_enabled = False
+    latest_channels = latest.content.channel_configs
+    _restore(main_window, monkeypatch, snapshot)
+    assert snapshots.main is latest
+    assert main_window.channel_configs() != latest_channels
+    before_db = _on_axis_db(main_window)
+
+    main_window.open_channel_config()
+    dialog = main_window.channel_config_dialog
+    assert dialog.channels() == latest_channels
+
+    dialog.apply()
+
+    assert latest.content.channel_configs == latest_channels
+    assert main_window.channel_configs() == latest_channels
+    np.testing.assert_allclose(_on_axis_db(main_window), before_db, atol=1e-3)

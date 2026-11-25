@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-from matplotlib.backend_bases import MouseButton
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel
 
 from blab.ui.application_state import OperationPhase
 from blab.ui.snapshots_panel import MAIN_COLUMN, OVERLAY_COLUMN
 from fake_solve import fake_solve
+from plot_mouse import press_right, release_right
 
 
 def _show_on_axis_plot(main_window, monkeypatch) -> None:
@@ -96,12 +94,11 @@ def test_right_click_hold_shows_overlay_1_and_its_name_in_the_dock_title(main_wi
     dock = main_window.plot_docks["on_axis_frequency_response"]
     label = dock.titleBarWidget().findChild(QLabel, "dockTitleBarLabel")
     title = label.text()
-    event = SimpleNamespace(inaxes=canvas.axes, button=MouseButton.RIGHT, xdata=150.0, ydata=0.0, dblclick=False)
 
-    canvas._on_hold_button_press(event)
+    press_right(canvas)
     assert label.text() == f"{title} – {previous.name}"
     assert canvas.overlay_curves() == ()
 
-    canvas._on_hold_button_release(event)
+    release_right(canvas)
     assert label.text() == title
     assert [curve.entry for curve in canvas.overlay_curves()][0] == previous.name

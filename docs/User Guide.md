@@ -90,10 +90,11 @@ All plot types share the same mouse interactions:
 
 - Press and drag the left mouse button to position a crosshair. The crosshair
   remains after release; double-click the plot to remove it.
-- On curve plots, hold the right mouse button to show Overlay 1 in place of Main,
-  drawn like Main with the other Overlays hidden; the plot title reads
-  "<plot> – <entry>". Releasing the button or moving the pointer outside the plot
-  shows Main again.
+- Hold the right mouse button to show Overlay 1 while the button is held; the plot
+  title reads "<plot> – <entry>". On curve plots Overlay 1 is drawn like Main with
+  the other Overlays hidden; an Isobar plot shows Overlay 1's Isobar plot in place
+  of the entry chosen in its dropdown. Releasing the button or moving the pointer
+  outside the plot shows the plot's own entry again.
 
 When a solve finishes, the old Latest is kept as a **Previous** snapshot directly
 below Latest and ticked as Overlay 1, so the hold always flips to the last run. An
