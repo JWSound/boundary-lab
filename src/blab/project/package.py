@@ -138,9 +138,9 @@ def read_package(path, *, with_results=False, asset_parent=None):
     latest = package.snapshots.latest if package.snapshots is not None else None
     session = None
     if latest is not None:
-        from blab.project.result_io import SESSION_FIELDS
+        from blab.project.result_io import session_fields
 
-        session = {name: latest.content.results.get(name) for name in SESSION_FIELDS}
+        session = session_fields(latest.content.results)
     return package.payload, package.include_results, session
 
 

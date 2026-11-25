@@ -3,7 +3,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from zipfile import ZipFile
 
 import numpy as np
@@ -13,7 +13,7 @@ from blab.config import ChannelConfig, CrossoverConfig
 from blab.live import LiveSolveDataset
 from blab.project.io import PROJECT_SCHEMA_VERSION
 from blab.project.package import read_package, read_project_package, write_package
-from blab.project.result_io import SESSION_FIELDS, write_session
+from blab.project.result_io import SESSION_FIELDS, read_session, write_session
 from blab.snapshots import SnapshotContent, SnapshotList
 from blab.snapshots.store import SnapshotStore
 from blab.solve_results.model import (
@@ -301,3 +301,14 @@ def test_a_packaged_file_that_does_not_match_its_hash_is_refused_and_not_stored(
     with pytest.raises(ValueError, match="does not match its hash"):
         read_project_package(tampered, store=store)
     assert store.stored_hashes() == frozenset()
+
+
+def test_a_session_given_as_any_mapping_round_trips(tmp_path):
+    session = _session(2.0)
+    mapping = MappingProxyType({name: getattr(session, name) for name in SESSION_FIELDS})
+    path = tmp_path / "mapping.blab"
+    with ZipFile(path, "w") as archive:
+        write_session(archive, mapping, lambda name: name)
+    with ZipFile(path) as archive:
+        restored = read_session(archive, lambda name: name)
+    assert restored["solved_system"].run_id == "run-2.0"
