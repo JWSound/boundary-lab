@@ -126,7 +126,7 @@ class ChannelsMixin:
             normalized = self.preferences.normalized_channel_correction
             voltage_disabled_reason = None
         else:
-            normalized = measurement.content.measurement.flat_target_enabled
+            normalized = measurement.content.measurement.flat_target.enabled
             voltage_disabled_reason = "Voltage plays no role in a Measurement."
         dialog = ChannelConfigDialog(
             self._channel_editor_channels(),
@@ -243,7 +243,7 @@ class ChannelsMixin:
     def _apply_measurement_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
         """Change the Main Measurement's channel settings and its own flat-target switch; preferences stay."""
         channel_config_changed = channels != tuple(entry.content.channel_configs)
-        normalization_changed = normalize != entry.content.measurement.flat_target_enabled
+        normalization_changed = normalize != entry.content.measurement.flat_target.enabled
         if not (channel_config_changed or normalization_changed):
             self.show_status("Channel config unchanged")
             return

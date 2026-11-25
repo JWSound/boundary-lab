@@ -21,6 +21,18 @@ class ChannelSetting(StrEnum):
 
 
 @dataclass(frozen=True)
+class FlatTarget:
+    """Flat-target normalization: whether it is on and the horizontal reference angle it normalizes to."""
+
+    enabled: bool
+    reference_angle_deg: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "enabled", bool(self.enabled))
+        object.__setattr__(self, "reference_angle_deg", float(self.reference_angle_deg))
+
+
+@dataclass(frozen=True)
 class MeasurementFileRef:
     """One imported file kept unchanged in the snapshot store, by content hash and original base name."""
 
@@ -46,8 +58,7 @@ class MeasurementRecord:
     """
 
     source_name: str
-    flat_target_enabled: bool
-    flat_target_reference_angle_deg: float
+    flat_target: FlatTarget
     channels: tuple[MeasurementChannel, ...]
 
     @property
@@ -58,7 +69,7 @@ class MeasurementRecord:
         return next((channel for channel in self.channels if channel.name == name), None)
 
     def with_flat_target_enabled(self, enabled: bool) -> MeasurementRecord:
-        return replace(self, flat_target_enabled=bool(enabled))
+        return replace(self, flat_target=replace(self.flat_target, enabled=enabled))
 
     def with_channel_edits(self, before: Iterable[ChannelConfig], after: Iterable[ChannelConfig]) -> MeasurementRecord:
         """Mark each setting that changed from ``before`` to ``after`` as applied, so Edit… keeps it."""
@@ -78,8 +89,8 @@ class MeasurementRecord:
     def to_json(self) -> dict[str, Any]:
         return {
             "source_name": self.source_name,
-            "flat_target_enabled": self.flat_target_enabled,
-            "flat_target_reference_angle_deg": self.flat_target_reference_angle_deg,
+            "flat_target_enabled": self.flat_target.enabled,
+            "flat_target_reference_angle_deg": self.flat_target.reference_angle_deg,
             "channels": [
                 {
                     "name": channel.name,
@@ -94,8 +105,7 @@ class MeasurementRecord:
     def from_json(cls, raw: dict[str, Any]) -> MeasurementRecord:
         return cls(
             str(raw["source_name"]),
-            bool(raw["flat_target_enabled"]),
-            float(raw["flat_target_reference_angle_deg"]),
+            FlatTarget(bool(raw["flat_target_enabled"]), float(raw["flat_target_reference_angle_deg"])),
             tuple(
                 MeasurementChannel(
                     str(channel["name"]),

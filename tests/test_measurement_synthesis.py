@@ -8,7 +8,7 @@ import numpy as np
 from blab.channel_synthesis import pressure_to_spl
 from blab.config import ChannelConfig, CrossoverConfig
 from blab.live import LiveSolveDataset
-from blab.measurements.model import ChannelSetting
+from blab.measurements.model import ChannelSetting, FlatTarget
 from blab.phasor import solver_to_standard_phasor
 from blab.snapshots import EntryKind, SnapshotContent, SnapshotEntry, SnapshotStore
 from blab.snapshots.measurement import create_measurement, with_flat_target_enabled
@@ -114,8 +114,7 @@ def _measure(tmp_path, *, source=None, applied=None, flat_target=True, reference
         files or _frd_files(tmp_path),
         SnapshotStore(tmp_path / "store"),
         applied=applied or dict.fromkeys(NAMES, ALL_SETTINGS),
-        flat_target_enabled=flat_target,
-        flat_target_reference_angle_deg=reference_angle,
+        flat_target=FlatTarget(flat_target, reference_angle),
     )
 
 
@@ -208,14 +207,13 @@ def test_deselected_channels_are_left_out_completely_and_source_details_are_kept
         _frd_files(tmp_path),
         SnapshotStore(tmp_path / "store"),
         applied={"tweeter": ALL_SETTINGS},
-        flat_target_enabled=False,
-        flat_target_reference_angle_deg=5.0,
+        flat_target=FlatTarget(False, 5.0),
     )
 
     measurement = content.measurement
     assert [channel.name for channel in content.channel_configs] == ["tweeter"]
     assert measurement.source_name == "Crossover B"
-    assert (measurement.flat_target_enabled, measurement.flat_target_reference_angle_deg) == (False, 5.0)
+    assert measurement.flat_target == FlatTarget(False, 5.0)
     assert len(measurement.channels[0].files) == 2 * ANGLES.size
     assert content.inputs is None and not content.compact
     projection = _project(content)
@@ -247,8 +245,7 @@ def test_a_measured_angle_off_the_regular_grid_still_projects(tmp_path):
         {"woofer": paths},
         SnapshotStore(tmp_path / "store"),
         applied={"woofer": ALL_SETTINGS},
-        flat_target_enabled=True,
-        flat_target_reference_angle_deg=0.0,
+        flat_target=FlatTarget(True, 0.0),
     )
 
     projection = _project(content, _options(0.0))
@@ -261,7 +258,7 @@ def test_the_flat_target_switch_can_be_changed_on_the_measurement_itself(tmp_pat
 
     switched = with_flat_target_enabled(content, False)
 
-    assert not switched.measurement.flat_target_enabled and content.measurement.flat_target_enabled
+    assert not switched.measurement.flat_target.enabled and content.measurement.flat_target.enabled
     plain = _project(_measure(tmp_path / "off", flat_target=False))
     np.testing.assert_allclose(_project(switched).isobar.horizontal_db, plain.isobar.horizontal_db)
 
@@ -281,8 +278,7 @@ def test_of_two_files_with_one_name_the_usable_one_is_kept_even_when_the_rejecte
         {"woofer": [broken, usable]},
         store,
         applied={"woofer": ALL_SETTINGS},
-        flat_target_enabled=True,
-        flat_target_reference_angle_deg=0.0,
+        flat_target=FlatTarget(True, 0.0),
     )
 
     (ref,) = content.measurement.channel("woofer").files

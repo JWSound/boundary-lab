@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 
 from blab.channel_synthesis import pressure_to_spl
 from blab.config import ChannelConfig
-from blab.measurements.model import ChannelSetting
+from blab.measurements.model import ChannelSetting, FlatTarget
 from blab.phasor import solver_to_standard_phasor
 from blab.snapshots.measurement import create_measurement
 from blab.ui.snapshots_panel import MAIN_COLUMN, OVERLAY_COLUMN
@@ -62,8 +62,7 @@ def _measurement(window, tmp_path, name: str = "Garage", *, scale: float = 1.0, 
         {"main": _frd_files(tmp_path / name, scale=scale)},
         window.snapshots.store,
         applied={"main": frozenset(ChannelSetting)},
-        flat_target_enabled=flat_target,
-        flat_target_reference_angle_deg=0.0,
+        flat_target=FlatTarget(flat_target, 0.0),
     )
     entry = window.snapshots.snapshots.add_measurement(content, name=name)
     window.snapshots.changed.emit()
@@ -234,7 +233,7 @@ def test_the_channel_editor_edits_a_measurement_main_with_voltage_disabled(main_
     dialog.channelsApplied.emit((ChannelConfig(name="main", level_db=-6.0),), False)
 
     entry = main_window.snapshots.snapshots.main
-    assert not entry.content.measurement.flat_target_enabled
+    assert not entry.content.measurement.flat_target.enabled
     assert not main_window.live_dataset.flat_target_normalization_enabled
     assert not main_window.preferences.normalized_channel_correction
 

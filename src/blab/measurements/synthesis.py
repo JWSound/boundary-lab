@@ -18,7 +18,7 @@ import numpy as np
 from blab.config import ChannelConfig
 from blab.live import LiveSolveDataset
 from blab.measurements.files import Plane, read_measurement_files
-from blab.measurements.model import MeasurementFileRef, MeasurementRecord
+from blab.measurements.model import FlatTarget, MeasurementFileRef, MeasurementRecord
 from blab.measurements.resampling import MeasurementSet, PlaneNote, resample_channels
 from blab.solvers.base import FrequencyResult
 
@@ -47,8 +47,7 @@ def measurement_dataset(
     measured: MeasurementSet,
     channel_configs: tuple[ChannelConfig, ...],
     *,
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> MeasurementDataset:
     """A dataset whose per-frequency results hold each measured channel as one excitation."""
 
@@ -60,8 +59,8 @@ def measurement_dataset(
         angles,
         radiator_names=np.asarray([], dtype=str),
         channel_configs=tuple(channel_configs),
-        flat_target_normalization_enabled=bool(flat_target_enabled),
-        flat_target_reference_angle_deg=float(flat_target_reference_angle_deg),
+        flat_target_normalization_enabled=flat_target.enabled,
+        flat_target_reference_angle_deg=flat_target.reference_angle_deg,
         polar_observation_distance_m=0.0,
         voltage_channel_names=frozenset(),
         channel_notes={channel.name: channel.notes for channel in measured.channels},
@@ -96,8 +95,7 @@ def build_measurement_dataset(
     return measurement_dataset(
         resample_channels(files_by_channel),
         channel_configs,
-        flat_target_enabled=source.flat_target_enabled,
-        flat_target_reference_angle_deg=source.flat_target_reference_angle_deg,
+        flat_target=source.flat_target,
     )
 
 

@@ -116,17 +116,14 @@ class MeasurementsMixin:
         self.show_status(f"Added '{entry.name}' from '{source.name}'")
 
     def _measurement_from_source(self, source: SnapshotEntry, selection: MeasurementSelection) -> SnapshotContent:
-        enabled, reference_angle = source_flat_target(
-            source, reference_angle_deg=self.preferences.horizontal_normalization_angle
-        )
+        flat_target = source_flat_target(source, reference_angle_deg=self.preferences.horizontal_normalization_angle)
         return create_measurement(
             source,
             selection.channels,
             selection.files,
             self.snapshots.store,
             applied=selection.applied,
-            flat_target_enabled=enabled,
-            flat_target_reference_angle_deg=reference_angle,
+            flat_target=flat_target,
         )
 
     def _apply_measurement_edit(self, entry_id: str, source_id: str, selection: MeasurementSelection) -> None:

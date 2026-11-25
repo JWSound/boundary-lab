@@ -11,6 +11,7 @@ from blab.config import ChannelConfig
 from blab.measurements.files import MeasurementFile, parse_measurement_files
 from blab.measurements.model import (
     ChannelSetting,
+    FlatTarget,
     MeasurementChannel,
     MeasurementFileRef,
     MeasurementRecord,
@@ -26,7 +27,7 @@ from blab.snapshots.store import SnapshotStore
 MeasurementFileInput = str | Path | MeasurementFileRef
 
 
-def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> tuple[bool, float]:
+def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> FlatTarget:
     """The flat-target switch and reference angle a new Measurement copies from ``source``.
 
     A Measurement source passes on its own values. For a solve the switch is its dataset's and the angle is
@@ -34,10 +35,9 @@ def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> 
     """
 
     if source.content.measurement is not None:
-        measured = source.content.measurement
-        return measured.flat_target_enabled, measured.flat_target_reference_angle_deg
+        return source.content.measurement.flat_target
     dataset = source.content.results.get("live_dataset")
-    return bool(getattr(dataset, "flat_target_normalization_enabled", True)), float(reference_angle_deg)
+    return FlatTarget(getattr(dataset, "flat_target_normalization_enabled", True), reference_angle_deg)
 
 
 def source_channel_configs(source: SnapshotEntry) -> tuple[ChannelConfig, ...]:
@@ -73,8 +73,7 @@ def create_measurement(
     store: SnapshotStore,
     *,
     applied: Mapping[str, Collection[ChannelSetting]],
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> SnapshotContent:
     """Measurement content from ``source``'s settings for the selected ``channels`` and their files.
 
@@ -90,9 +89,7 @@ def create_measurement(
         for channel in source_channel_configs(source)
         if channel.name in selected
     )
-    return _new_content(
-        source.name, configs, files, store, applied, flat_target_enabled, flat_target_reference_angle_deg
-    )
+    return _new_content(source.name, configs, files, store, applied, flat_target)
 
 
 def edit_measurement(
@@ -134,8 +131,7 @@ def edit_measurement(
         files,
         store,
         applied,
-        measurement.flat_target_enabled,
-        measurement.flat_target_reference_angle_deg,
+        measurement.flat_target,
     )
 
 
@@ -145,8 +141,7 @@ def _new_content(
     files: Mapping[str, Sequence[MeasurementFileInput]],
     store: SnapshotStore,
     applied: Mapping[str, Collection[ChannelSetting]],
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> SnapshotContent:
     measured_channels = tuple(
         MeasurementChannel(
@@ -156,9 +151,7 @@ def _new_content(
         )
         for channel in configs
     )
-    measurement = MeasurementRecord(
-        source_name, bool(flat_target_enabled), float(flat_target_reference_angle_deg), measured_channels
-    )
+    measurement = MeasurementRecord(source_name, flat_target, measured_channels)
     return measurement_content(measurement, configs, lambda ref: store.object_path(ref.sha256).read_bytes())
 
 
