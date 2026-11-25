@@ -17,8 +17,18 @@ from blab.ui.application_state import OperationPhase, SolveCompletion
 FREQUENCIES_HZ = (100.0, 200.0)
 
 
-def fake_solve(window, *, scale: float = 1.0, phase: OperationPhase = OperationPhase.COMPLETED, solved=None):
-    """Start a solve, stream one canonical result per frequency (pressure times ``scale``) and finish it."""
+def fake_solve(
+    window,
+    *,
+    scale: float = 1.0,
+    phase: OperationPhase = OperationPhase.COMPLETED,
+    solved=None,
+    off_axis: complex = 0.5 - 0.5j,
+):
+    """Start a solve, stream one canonical result per frequency (pressure times ``scale``) and finish it.
+
+    ``off_axis`` is the pressure at 90 degrees relative to 1 + 1j on axis; it shapes the Isobar plots.
+    """
 
     workflow = window.solve_workflow
     workflow._begin_run("Solving")
@@ -38,7 +48,7 @@ def fake_solve(window, *, scale: float = 1.0, phase: OperationPhase = OperationP
     session.live_projector = LiveResultProjector(prepared)
     frequencies = FREQUENCIES_HZ if solved is None else FREQUENCIES_HZ[:solved]
     for freq_hz in frequencies:
-        pressure = np.asarray([[1 + 1j, 0.5 - 0.5j]], dtype=np.complex64) * scale
+        pressure = np.asarray([[1 + 1j, off_axis]], dtype=np.complex64) * scale
         session.add_result(
             SystemFrequencyResult(
                 freq_hz=freq_hz,

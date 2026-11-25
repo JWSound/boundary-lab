@@ -312,6 +312,12 @@ class ViewBuilderMixin:
                 tool_actions=tuple(tool_actions),
             )
             self.plot_docks[entry.plot_id] = dock
+            if entry.plot_id in {"horizontal_isobar", "vertical_isobar"}:
+                # The Isobar plot shows the entry chosen in its dropdown or by the wheel over its panel.
+                for panel in (dock, dock.widget(), dock.titleBarWidget()):
+                    entry.widget.install_entry_wheel(panel)
+                entry.widget.display_title_changed.connect(dock.titleBarWidget().set_title)
+                entry.widget.entry_selected.connect(lambda plot_id=entry.plot_id: self.redraw_isobar(plot_id))
             self.workspace.addDockWidget(Qt.RightDockWidgetArea, dock)
             if previous_plot_dock is None:
                 self.workspace.splitDockWidget(self.preview_dock, dock, Qt.Horizontal)

@@ -236,10 +236,9 @@ def test_completed_solves_use_final_isobar_resolution() -> None:
     exports_source = main_window_source("exports")
     assert "FINAL_ISOBAR_ANGLE_SAMPLES" in exports_source
     assert "FINAL_ISOBAR_FREQ_SAMPLES" in exports_source
-    assert (
-        "shading=FINAL_ISOBAR_SHADING if self.solve_session.use_final_isobar_resolution else LIVE_ISOBAR_SHADING"
-        in main_source
-    )
+    # An Overlay's Isobar plot (ticket 07) is always final; Main follows the solve session.
+    assert "final = overlay or self.solve_session.use_final_isobar_resolution" in main_source
+    assert "shading=FINAL_ISOBAR_SHADING if final else LIVE_ISOBAR_SHADING" in main_source
     assert "contour_step_db=self.preferences.isobar_contour_step_db" in main_source
 
 
@@ -293,8 +292,9 @@ def test_isobar_canvas_captures_and_redraws_persistent_contours() -> None:
     draw_empty_block = isobar_block[
         isobar_block.index("    def _reset_plot_data") : isobar_block.index("    def _remove_artist")
     ]
+    remove_contour_start = isobar_block.index("    def _remove_contour_artist")
     remove_contour_block = isobar_block[
-        isobar_block.index("    def _remove_contour_artist") : isobar_block.index("    @property")
+        remove_contour_start : isobar_block.index("    @property", remove_contour_start)
     ]
 
     assert "self._captured_contours" in isobar_block
