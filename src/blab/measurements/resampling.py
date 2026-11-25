@@ -228,7 +228,8 @@ def _wrap(phase_rad: np.ndarray) -> np.ndarray:
     return (phase_rad + math.pi) % (2.0 * math.pi) - math.pi
 
 
-def _format_angle(angle: float) -> str:
+def format_angle(angle: float) -> str:
+    """A signed angle without unit: ``+30``, ``0``, ``−7.5`` (a true minus sign)."""
     if angle > 0.0:
         return f"+{angle:g}"
     if angle < 0.0:
@@ -236,8 +237,13 @@ def _format_angle(angle: float) -> str:
     return "0"
 
 
+def format_angles(angles_deg: Sequence[float]) -> str:
+    """Every angle in the given order, e.g. ``−30°, 0°, +30°``; ``none`` without any."""
+    return ", ".join(f"{format_angle(angle)}°" for angle in angles_deg) or "none"
+
+
 def _format_range(range_deg: tuple[float, float] | None) -> str:
     low, high = range_deg or (0.0, 0.0)
     if low == high:
-        return f"{_format_angle(low)}°"
-    return f"{_format_angle(low)}…{_format_angle(high)}°"
+        return f"{format_angle(low)}°"
+    return f"{format_angle(low)}…{format_angle(high)}°"

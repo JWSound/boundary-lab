@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 from blab.config import ChannelConfig
 from blab.measurements.files import MeasurementFile, Plane, RejectedFile, parse_measurement_files
 from blab.measurements.model import ChannelSetting
-from blab.measurements.resampling import MeasurementSetError, preview_channel
+from blab.measurements.resampling import MeasurementSetError, format_angles, preview_channel
 from blab.snapshots import SnapshotEntry
 from blab.snapshots.measurement import MeasurementFileInput, measurement_file_name, source_channel_configs
 
@@ -193,7 +193,7 @@ class MeasurementChannelRow(QGroupBox):
             self.status_label.setText(CHANNEL_LEFT_OUT if self.selected and self._files else "")
             return
         preview = preview_channel(self.name, self.usable)
-        lines = [f"{plane.value.capitalize()}: {_angles_text(preview.angles_deg[plane])}" for plane in Plane]
+        lines = [f"{plane.value.capitalize()}: {format_angles(preview.angles_deg[plane])}" for plane in Plane]
         lines.extend(str(note) for note in preview.notes)
         self.preview_label.setText("\n".join(lines))
         self.status_label.setText(preview.problem or "")
@@ -394,16 +394,3 @@ class MeasurementDialog(QDialog):
         files = self._pick_files(self)
         if files:
             row.add_files(tuple(Path(item) if isinstance(item, str) else item for item in files))
-
-
-def _angles_text(angles: Sequence[float]) -> str:
-    if not angles:
-        return "none"
-    count = f"({len(angles)} angle{'s' if len(angles) != 1 else ''})"
-    if len(angles) == 1:
-        return f"{_angle(angles[0])}° {count}"
-    return f"{_angle(min(angles))}° … {_angle(max(angles))}° {count}"
-
-
-def _angle(angle: float) -> str:
-    return f"−{-angle:g}" if angle < 0 else f"{angle:g}"

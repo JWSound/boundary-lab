@@ -123,8 +123,8 @@ def test_the_preview_lists_angles_per_plane_red_files_and_notes(main_window, mon
     red = [item for item in files if item.foreground().color() == QColor("red")]
     assert [item.text() for item in red] == ["junk.frd – no plane token (hor, ver, h or v) in the file name"]
     preview = row.preview_label.text()
-    assert "Horizontal: 0° … 30° (2 angles)" in preview
-    assert "Vertical: 0° (1 angle)" in preview
+    assert "Horizontal: 0°, +30°" in preview.splitlines()
+    assert "Vertical: 0°" in preview.splitlines()
     assert "horizontal mirrored from 0…+30°" in preview
 
 
@@ -182,6 +182,17 @@ def test_a_file_that_can_no_longer_be_read_at_create_is_reported_in_the_pop_up(m
     assert dialog.error_label.text().startswith("main hor 0.frd can't be read")
     assert main_window.snapshots.snapshots.entries_in_list_order() == entries
     assert main_window.measurement_dialog is dialog and dialog.isVisible()
+
+
+def test_the_preview_lists_every_angle_found_per_plane(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    files = [_write_frd(tmp_path, f"main hor {angle}.frd") for angle in (-90, 30, -60, 0, -30, 7.5)]
+    dialog = _open_dialog(main_window, monkeypatch, files)
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+
+    lines = row.preview_label.text().splitlines()
+    assert lines[:2] == ["Horizontal: −90°, −60°, −30°, 0°, +7.5°, +30°", "Vertical: none"]
 
 
 def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_path) -> None:
@@ -296,7 +307,7 @@ def test_edit_opens_the_pop_up_with_the_stored_selection_files_and_preview(main_
     assert row.selected and not dialog.channel_row("tweeter").selected
     assert row.applied() == frozenset(ChannelSetting) - {ChannelSetting.POLARITY}
     assert _file_names(row) == ["main hor 0.frd", "main hor 30.frd", "main ver 0.frd"]
-    assert "Horizontal: 0° … 30° (2 angles)" in row.preview_label.text()
+    assert "Horizontal: 0°, +30°" in row.preview_label.text().splitlines()
 
 
 def _on_axis_db(main_window) -> np.ndarray:
