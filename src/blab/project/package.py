@@ -249,13 +249,17 @@ def _read_snapshots(archive, unpack, store):
     from blab.snapshots import SnapshotContent, SnapshotList
     from blab.snapshots.store import StoredInputs
 
-    def read_stored(sha256, name):
-        """A stored file's bytes; with a store it is added there first (checked against its hash)."""
-        if store is None:
-            return archive.read(f"store/{sha256}")
+    def keep_stored(sha256, name):
+        """Add a packaged store file to ``store`` unless it is there (checked against its hash)."""
         if not store.has(sha256):
             with archive.open(f"store/{sha256}") as source:
                 store.add_stream(source, name, expected_sha256=sha256)
+
+    def read_stored(sha256, name):
+        """A stored file's bytes; with a store it is added there first."""
+        if store is None:
+            return archive.read(f"store/{sha256}")
+        keep_stored(sha256, name)
         return store.object_path(sha256).read_bytes()
 
     def decode_measurement(raw):
@@ -275,9 +279,7 @@ def _read_snapshots(archive, unpack, store):
         if raw.get("inputs") is not None and store is not None:
             inputs = StoredInputs(raw["inputs"])
             for stored in inputs.files():
-                if not store.has(stored.sha256):
-                    with archive.open(f"store/{stored.sha256}") as source:
-                        store.add_stream(source, stored.name, expected_sha256=stored.sha256)
+                keep_stored(stored.sha256, stored.name)
         return SnapshotContent(inputs, channels, results, bool(raw.get("compact")))
 
     return SnapshotList.from_json(json.loads(archive.read(_SNAPSHOTS_MEMBER)), decode)

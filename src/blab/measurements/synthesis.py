@@ -33,6 +33,12 @@ class MeasurementDataset(LiveSolveDataset):
 
     channel_notes: Mapping[str, tuple[PlaneNote, ...]] = field(default_factory=dict)
 
+    def copied(self, *, flat_target_enabled: bool | None = None) -> MeasurementDataset:
+        """An independent copy (own results mapping), optionally with another flat-target switch."""
+
+        enabled = self.flat_target_normalization_enabled if flat_target_enabled is None else bool(flat_target_enabled)
+        return dataclasses.replace(self, results=dict(self.results), flat_target_normalization_enabled=enabled)
+
     def set_channel_synthesis(
         self,
         channels: tuple[ChannelConfig, ...],
@@ -105,6 +111,4 @@ def measurement_projection_datasets(dataset: MeasurementDataset) -> tuple[Measur
     The first keeps the Measurement's flat-target setting; the second is never flat-target normalized.
     """
 
-    corrected = dataclasses.replace(dataset, results=dict(dataset.results))
-    uncorrected = dataclasses.replace(dataset, results=dict(dataset.results), flat_target_normalization_enabled=False)
-    return corrected, uncorrected
+    return dataset.copied(), dataset.copied(flat_target_enabled=False)

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable, Collection, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -152,7 +152,7 @@ def _new_content(
         for channel in configs
     )
     measurement = MeasurementRecord(source_name, flat_target, measured_channels)
-    return measurement_content(measurement, configs, lambda ref: store.object_path(ref.sha256).read_bytes())
+    return measurement_content(measurement, configs, partial(measurement_file_bytes, store=store))
 
 
 def measurement_content(
@@ -181,10 +181,7 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
     measurement = content.measurement
     if measurement is None:
         raise ValueError("Only a Measurement has its own flat-target switch.")
-    dataset = content.results["live_dataset"]
-    rebuilt = dataclasses.replace(
-        dataset, results=dict(dataset.results), flat_target_normalization_enabled=bool(enabled)
-    )
+    rebuilt = content.results["live_dataset"].copied(flat_target_enabled=enabled)
     return SnapshotContent(
         None,
         content.channel_configs,
