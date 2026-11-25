@@ -60,6 +60,35 @@ class StoredInputs:
         return hash(self.files())
 
 
+#: The project inputs Restore inputs brings back; symmetry, frequency range, observation planes and other
+#: preferences stay as they are in the open project.
+RESTORED_INPUT_KEYS = (
+    "generator_documents",
+    "active_generator_document_id",
+    "imported_meshes",
+    "physical_system",
+    "component_channel_by_id",
+    "channel_config_by_name",
+)
+
+
+def restored_project_payload(
+    current: dict[str, Any], restored: dict[str, Any], *, channel_config_by_name: dict[str, Any]
+) -> dict[str, Any]:
+    """``current`` with the restored inputs (``RESTORED_INPUT_KEYS``) taken from ``restored``.
+
+    ``channel_config_by_name`` replaces the captured channel settings: an entry's own channel settings may
+    have been edited after its solve started.
+    """
+
+    payload = copy.deepcopy(current)
+    for key in RESTORED_INPUT_KEYS:
+        if key in restored:
+            payload[key] = copy.deepcopy(restored[key])
+    payload["channel_config_by_name"] = copy.deepcopy(channel_config_by_name)
+    return payload
+
+
 def _stored_files(payload: dict[str, Any]) -> Iterator[StoredFile]:
     for record, keys in _asset_fields(payload):
         for key in keys:
@@ -113,6 +142,29 @@ class SnapshotStore:
                 stored = StoredFile.parse(record.get(key))
                 if stored is not None:
                     record[key] = str(self.path(stored))
+        return payload
+
+    def restore(self, inputs: StoredInputs, directory: str | Path) -> dict[str, Any]:
+        """The captured payload with references replaced by writable copies of the stored files in ``directory``.
+
+        Unlike :meth:`materialize`, nothing refers into the store, so regenerating or repairing a restored mesh
+        in place can never change a Snapshot's content. Each stored file is copied once, under its own name.
+        """
+
+        directory = Path(directory)
+        payload = copy.deepcopy(inputs.payload)
+        copies: dict[StoredFile, Path] = {}
+        for record, keys in _asset_fields(payload):
+            for key in keys:
+                stored = StoredFile.parse(record.get(key))
+                if stored is None:
+                    continue
+                if stored not in copies:
+                    target = directory / stored.sha256[:16] / stored.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.object_path(stored.sha256), target)
+                    copies[stored] = target
+                record[key] = str(copies[stored])
         return payload
 
     # Files

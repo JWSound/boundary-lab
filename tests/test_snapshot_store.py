@@ -57,3 +57,58 @@ def test_missing_files_keep_their_path(tmp_path):
     payload = {"imported_meshes": [{"source_file": str(tmp_path / "gone.msh")}]}
     store = SnapshotStore(tmp_path / "store")
     assert store.materialize(store.capture_inputs(payload)) == payload
+
+
+def test_restoring_writes_editable_copies_that_cannot_change_the_store(tmp_path):
+    payload, mesh, _ = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    inputs = store.capture_inputs(payload)
+
+    restored = store.restore(inputs, tmp_path / "restored")
+
+    restored_mesh = Path(restored["imported_meshes"][0]["source_file"])
+    assert restored_mesh.is_relative_to(tmp_path / "restored")
+    assert restored_mesh.name == "design.msh" and restored_mesh.read_bytes() == b"mesh v1"
+    assert restored["physical_system"]["meshes"][0]["file"] == str(restored_mesh)
+    assert restored["generator_documents"][0]["artifact"]["output_dir"] == "x"
+    restored_mesh.write_bytes(b"regenerated after restore")
+    assert Path(store.materialize(inputs)["imported_meshes"][0]["source_file"]).read_bytes() == b"mesh v1"
+
+
+def test_restored_inputs_replace_only_designs_meshes_system_and_channels():
+    from blab.snapshots import restored_project_payload
+
+    current = {
+        "generator_documents": [{"id": "now"}],
+        "active_generator_document_id": "now",
+        "imported_meshes": [{"name": "now"}],
+        "physical_system": {"name": "now"},
+        "component_channel_by_id": {"a": "now"},
+        "channel_config_by_name": {"now": {}},
+        "symmetry": "x",
+        "project_preferences": {"freq_count": 10},
+        "observation_planes": [{"name": "now"}],
+    }
+    captured = {
+        "generator_documents": [{"id": "then"}],
+        "active_generator_document_id": "then",
+        "imported_meshes": [],
+        "physical_system": None,
+        "component_channel_by_id": {"a": "then"},
+        "channel_config_by_name": {"then": {}},
+        "symmetry": "off",
+        "project_preferences": {"freq_count": 99},
+        "observation_planes": [],
+    }
+
+    restored = restored_project_payload(current, captured, channel_config_by_name={"edited": {}})
+
+    assert restored == current | {
+        "generator_documents": [{"id": "then"}],
+        "active_generator_document_id": "then",
+        "imported_meshes": [],
+        "physical_system": None,
+        "component_channel_by_id": {"a": "then"},
+        "channel_config_by_name": {"edited": {}},
+    }
+    assert current["generator_documents"] == [{"id": "now"}]
