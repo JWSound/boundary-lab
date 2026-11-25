@@ -8,6 +8,17 @@ from blab.config import ChannelConfig
 from blab.snapshots.results import copy_results
 from blab.ui.observation_plane_results import ObservationFieldResults, observation_field_results_from_solved_system
 
+#: What a Measurement has no data for, named per plot ("Measurement '<name>' has no <what> data").
+MEASUREMENT_MISSING_DATA = {
+    "acoustic_impedance": "acoustic impedance",
+    "electrical_impedance": "electrical impedance",
+    "transducer_excursion": "excursion",
+    "max_spl": "maximum SPL",
+    "real_input_power": "input power",
+    "interface_velocity": "interface velocity",
+    "interface_radiation": "interface radiation",
+}
+
 
 class MainDisplayMixin:
     """Load the Main entry's results into the solve session the result views read, and its settings.
@@ -51,6 +62,19 @@ class MainDisplayMixin:
         if inputs is not None and isinstance(inputs.payload.get("component_channel_by_id"), dict):
             return dict(inputs.payload["component_channel_by_id"])
         return self.project.component_channel_by_id
+
+    def displayed_measurement(self):
+        """The Measurement the views show as Main, or None (a solve's results, or a solve runs)."""
+        entry = self.snapshots.displayed_entry
+        return entry if entry is not None and entry.is_measurement else None
+
+    def missing_main_data_message(self, plot_id: str) -> str | None:
+        """Why a plot shows no Main data: Main is a Measurement, which has none for that plot."""
+        measurement = self.displayed_measurement()
+        what = MEASUREMENT_MISSING_DATA.get(plot_id)
+        if measurement is None or what is None:
+            return None
+        return f"Measurement '{measurement.name}' has no {what} data"
 
     def observation_plane_message(self) -> str | None:
         """Why the observation planes stay empty: Main is a Compact snapshot without field data."""

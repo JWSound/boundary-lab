@@ -338,42 +338,53 @@ class PlotPresenterMixin:
         draw_isobar_state(canvas, state)
 
     def _update_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.impedance_plot, impedance_state(dataset))
+        self._draw_curve_state("acoustic_impedance", self.impedance_plot, impedance_state(dataset))
 
     def _update_on_axis_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.on_axis_plot, on_axis_state(dataset))
+        self._draw_curve_state("on_axis_frequency_response", self.on_axis_plot, on_axis_state(dataset))
 
     def _update_real_input_power_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.real_input_power_plot, real_input_power_state(dataset))
+        self._update_frequency_trace_plot(
+            "real_input_power", self.real_input_power_plot, real_input_power_state(dataset)
+        )
 
     def _update_interface_radiation_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_radiation_plot, interface_radiation_state(dataset))
+        self._update_frequency_trace_plot(
+            "interface_radiation", self.interface_radiation_plot, interface_radiation_state(dataset)
+        )
 
     def _update_interface_velocity_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_velocity_plot, interface_velocity_state(dataset))
+        self._update_frequency_trace_plot(
+            "interface_velocity", self.interface_velocity_plot, interface_velocity_state(dataset)
+        )
 
-    @classmethod
-    def _update_frequency_trace_plot(cls, canvas, state) -> None:
+    def _update_frequency_trace_plot(self, plot_id: str, canvas, state) -> None:
         canvas.setEnabled(state is not None)
-        cls._draw_curve_state(canvas, state, only_if_drawn=True)
+        self._draw_curve_state(plot_id, canvas, state, only_if_drawn=True)
 
     def _update_electrical_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.electrical_impedance_plot, electrical_impedance_state(dataset), only_if_drawn=True)
+        self._draw_curve_state(
+            "electrical_impedance",
+            self.electrical_impedance_plot,
+            electrical_impedance_state(dataset),
+            only_if_drawn=True,
+        )
 
     def _update_group_delay_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.group_delay_plot, group_delay_state(dataset), only_if_drawn=True)
+        self._draw_curve_state("group_delay", self.group_delay_plot, group_delay_state(dataset), only_if_drawn=True)
 
     def _update_excursion_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.excursion_plot, excursion_state(dataset), only_if_drawn=True)
+        self._draw_curve_state(
+            "transducer_excursion", self.excursion_plot, excursion_state(dataset), only_if_drawn=True
+        )
 
     def _update_max_spl_plot(self, dataset: VisualizationProjection) -> None:
-        self._draw_curve_state(self.max_spl_plot, max_spl_state(dataset), only_if_drawn=True)
+        self._draw_curve_state("max_spl", self.max_spl_plot, max_spl_state(dataset), only_if_drawn=True)
 
-    @staticmethod
-    def _draw_curve_state(canvas, state, *, only_if_drawn: bool = False) -> None:
-        """Draw a :mod:`canvas_states` state, or an empty plot without one."""
+    def _draw_curve_state(self, plot_id: str, canvas, state, *, only_if_drawn: bool = False) -> None:
+        """Draw a :mod:`canvas_states` state, or an empty plot without one (saying why for a Measurement)."""
         if state is None:
-            canvas.show_empty(only_if_drawn=only_if_drawn)
+            canvas.show_empty(only_if_drawn=only_if_drawn, message=self.missing_main_data_message(plot_id))
         else:
             canvas.update_plot(*state)
 
