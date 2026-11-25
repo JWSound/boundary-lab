@@ -113,6 +113,15 @@ class SnapshotsController(QObject):
         """Add a Measurement below Latest; Main and the Overlays stay, so the plots are not redrawn."""
         return self._edit(lambda: self._snapshots.add_measurement(content))
 
+    def replace_measurement(self, entry_id: str, content: SnapshotContent) -> None:
+        """Edit…: swap a Measurement's content; name, Main, Overlay and group stay, and Main is redrawn."""
+        entry = self._snapshots.entry(entry_id)
+        if not entry.is_measurement or content.measurement is None:
+            raise SnapshotRuleError("Only a Measurement's content can be replaced by a Measurement.")
+        self._edit(lambda: self._snapshots.replace_content(entry_id, content))
+        if self.displayed_entry is entry:
+            self.main_changed.emit()
+
     def rename(self, entry_id: str, name: str) -> None:
         name = name.strip()
         if not name or name == self._snapshots.entry(entry_id).name:

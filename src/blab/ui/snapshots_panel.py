@@ -118,6 +118,8 @@ class SnapshotsPanel(QWidget):
 
     #: The "Add Measurement Data…" button was clicked; the window opens the pop-up.
     add_measurement_requested = Signal()
+    #: Edit… on a Measurement (its entry id); the window reopens the pop-up for it.
+    edit_measurement_requested = Signal(str)
 
     def __init__(self, controller, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -183,6 +185,9 @@ class SnapshotsPanel(QWidget):
             "Replace the project's generator designs, imported meshes, physical system and channel settings"
         )
         self.restore_action.triggered.connect(self._restore_current)
+        self.edit_measurement_action = QAction("Edit…", self)
+        self.edit_measurement_action.setToolTip("Change this Measurement's channels, settings and files")
+        self.edit_measurement_action.triggered.connect(self._edit_current_measurement)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         self.new_snapshots_combo = QComboBox(self)
@@ -259,7 +264,7 @@ class SnapshotsPanel(QWidget):
         except KeyError:
             actions = [self.rename_action, self.delete_action, self.new_group_action]
             if self.controller.snapshots.entry(item.data(NAME_COLUMN, ID_ROLE)).is_measurement:
-                return actions
+                return [self.edit_measurement_action, *actions]
             if self.reduce_action.isEnabled():
                 actions.append(self.reduce_action)
             return [*actions, self.restore_action]
@@ -397,6 +402,7 @@ class SnapshotsPanel(QWidget):
             entry is not None and not entry.is_latest and not entry.content.compact and not entry.is_measurement
         )
         self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
+        self.edit_measurement_action.setEnabled(entry is not None and entry.is_measurement)
         has_entries = bool(self.controller.snapshots.entries_in_list_order())
         self.add_measurement_button.setEnabled(has_entries)
         self.add_measurement_button.setToolTip(
@@ -410,6 +416,11 @@ class SnapshotsPanel(QWidget):
         item = self.item_for(entry.id)
         if item is not None:
             self.tree.setCurrentItem(item)
+
+    def _edit_current_measurement(self) -> None:
+        entry = self.current_entry()
+        if entry is not None and entry.is_measurement:
+            self.edit_measurement_requested.emit(entry.id)
 
     def _rename_current(self) -> None:
         item = self.tree.currentItem()

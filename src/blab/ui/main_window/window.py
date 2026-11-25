@@ -398,6 +398,7 @@ class MainWindow(
         self.preview = MeshPreview()
         self.snapshots_panel = SnapshotsPanel(self.snapshots)
         self.snapshots_panel.add_measurement_requested.connect(self.open_measurement_dialog)
+        self.snapshots_panel.edit_measurement_requested.connect(self.edit_measurement)
         self._apply_field_preferences()
         self.observation_plane_controller = ObservationPlaneController(
             self,

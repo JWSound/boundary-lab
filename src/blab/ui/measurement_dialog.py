@@ -208,6 +208,8 @@ class MeasurementDialog(QDialog):
         self._read_file = read_file
         self._submit = submit
         self._rows: list[MeasurementChannelRow] = []
+        #: The Measurement this pop-up edits (Edit…), or None when it creates one.
+        self.edited_entry_id: str | None = None
 
         self.source_combo = QComboBox(self)
         self.source_combo.setToolTip("The entry whose channels and channel settings the Measurement uses")

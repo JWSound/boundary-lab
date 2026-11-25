@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 from blab.config import ChannelConfig, CrossoverConfig
 from blab.measurements.model import ChannelSetting
 from blab.snapshots import EntryKind
-from blab.ui.snapshots_panel import NAME_COLUMN
+from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN
 from fake_solve import fake_solve
 
 NO_ENTRIES_TOOLTIP = "Solve first or open a project with results"
@@ -171,3 +173,109 @@ def test_a_measurement_row_has_an_icon_its_source_tooltip_and_no_solve_actions(m
     actions = panel.context_menu_actions(row)
     assert panel.reduce_action not in actions and panel.restore_action not in actions
     assert not panel.reduce_action.isEnabled()
+
+
+# -- Edit… ----------------------------------------------------------------------
+
+
+def _create_measurement(main_window, monkeypatch, files, *, configure=None):
+    """Create a Measurement of channel "main" from Latest with ``files``; ``configure(dialog)`` runs first."""
+    dialog = _open_dialog(main_window, monkeypatch, files)
+    dialog.channel_row("main").add_files_button.click()
+    if configure is not None:
+        configure(dialog)
+    dialog.create_button.click()
+    return main_window.snapshots.snapshots.entries_in_list_order()[1]
+
+
+def _open_edit(main_window, entry):
+    panel = main_window.snapshots_panel
+    row = panel.item_for(entry.id)
+    panel.tree.setCurrentItem(row)
+    assert panel.edit_measurement_action in panel.context_menu_actions(row)
+    panel.edit_measurement_action.trigger()
+    return main_window.measurement_dialog
+
+
+def _file_names(row) -> list[str]:
+    return [row.file_list.item(index).text().split(" – ")[0] for index in range(row.file_list.count())]
+
+
+def test_edit_is_offered_only_for_measurements(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    measurement = _create_measurement(main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd")])
+    panel = main_window.snapshots_panel
+
+    latest_row = panel.item_for(latest.id)
+    panel.tree.setCurrentItem(latest_row)
+    assert panel.edit_measurement_action.text() == "Edit…"
+    assert panel.edit_measurement_action not in panel.context_menu_actions(latest_row)
+    assert not panel.edit_measurement_action.isEnabled()
+
+    panel.tree.setCurrentItem(panel.item_for(measurement.id))
+    assert panel.edit_measurement_action.isEnabled()
+
+
+def test_edit_opens_the_pop_up_with_the_stored_selection_files_and_preview(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main"), ChannelConfig("tweeter")))
+
+    def untick_polarity(dialog) -> None:
+        dialog.channel_row("main").setting_boxes[ChannelSetting.POLARITY].setChecked(False)
+        dialog.channel_row("tweeter").setChecked(False)
+
+    measurement = _create_measurement(
+        main_window, monkeypatch, _measurement_files(tmp_path)[:3], configure=untick_polarity
+    )
+
+    dialog = _open_edit(main_window, measurement)
+
+    assert dialog.windowTitle() == f"Edit '{measurement.name}'"
+    assert dialog.create_button.text() == "Apply"
+    assert dialog.source_combo.currentText() == latest.name
+    assert measurement.name not in [dialog.source_combo.itemText(i) for i in range(dialog.source_combo.count())]
+    row = dialog.channel_row("main")
+    assert row.selected and not dialog.channel_row("tweeter").selected
+    assert row.applied() == frozenset(ChannelSetting) - {ChannelSetting.POLARITY}
+    assert _file_names(row) == ["main hor 0.frd", "main hor 30.frd", "main ver 0.frd"]
+    assert "Horizontal: 0° … 30° (2 angles)" in row.preview_label.text()
+
+
+def _on_axis_db(main_window) -> np.ndarray:
+    projection = main_window.prepared_live_dataset(angle_samples=8, freq_samples=8)
+    return np.asarray(projection.response.channel_on_axis_spl_db)
+
+
+def test_editing_the_files_of_main_redraws_the_plots_from_the_new_files(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    measurement = _create_measurement(
+        main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd"), _write_frd(tmp_path, "main ver 0.frd")]
+    )
+    panel = main_window.snapshots_panel
+    panel.item_for(measurement.id).setCheckState(MAIN_COLUMN, Qt.CheckState.Checked)
+    before = _on_axis_db(main_window)
+    revision = main_window.snapshots.revision
+
+    dialog = _open_edit(main_window, measurement)
+    row = dialog.channel_row("main")
+    row.file_list.item(0).setSelected(True)
+    row.remove_files_button.click()
+    quieter = tmp_path / "quieter"
+    quieter.mkdir()
+    monkeypatch.setattr(
+        main_window.file_dialogs, "open_files", lambda *_a, **_k: [_write_frd(quieter, "main hor 0.frd", 80.0)]
+    )
+    row.add_files_button.click()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id)
+    assert main_window.snapshots.snapshots.main is edited
+    assert panel.row_names()[1] == measurement.name
+    assert [ref.name for ref in edited.content.measurement.channel("main").files] == [
+        "main ver 0.frd",
+        "main hor 0.frd",
+    ]
+    assert main_window.snapshots.revision > revision
+    np.testing.assert_allclose(_on_axis_db(main_window), before - 10.0, atol=1e-6)

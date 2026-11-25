@@ -15,6 +15,7 @@ from blab.measurements.model import (
     MeasurementFileRef,
     MeasurementSource,
     neutralized,
+    with_settings_from,
 )
 from blab.measurements.synthesis import MeasurementDataset, build_measurement_dataset
 from blab.snapshots.model import SnapshotContent, SnapshotEntry
@@ -88,6 +89,64 @@ def create_measurement(
         for channel in source_channel_configs(source)
         if channel.name in selected
     )
+    return _new_content(
+        source.name, configs, files, store, applied, flat_target_enabled, flat_target_reference_angle_deg
+    )
+
+
+def edit_measurement(
+    entry: SnapshotEntry,
+    source: SnapshotEntry | None,
+    channels: Sequence[str],
+    files: Mapping[str, Sequence[MeasurementFileInput]],
+    store: SnapshotStore,
+    *,
+    applied: Mapping[str, Collection[ChannelSetting]],
+) -> SnapshotContent:
+    """``entry``'s Measurement with a new channel and setting selection and new files, from the same source.
+
+    ``source`` is the entry the Measurement was made from (looked up by name), or None when it is gone. A
+    setting that stays applied keeps the Measurement's own value (e.g. a channel-editor edit); a setting
+    applied again is copied from ``source`` and stays neutral without one. The flat-target values are kept.
+    For a different source use :func:`create_measurement`.
+    """
+
+    measurement = entry.content.measurement
+    if measurement is None:
+        raise ValueError("Only a Measurement can be edited.")
+    current = {channel.name: channel for channel in entry.content.channel_configs}
+    from_source = {} if source is None else {channel.name: channel for channel in source_channel_configs(source)}
+    selected = set(channels)
+    configs = []
+    for name in dict.fromkeys((*from_source, *current)):
+        if name not in selected:
+            continue
+        wanted = frozenset(applied.get(name, ()))
+        config = neutralized(current.get(name) or from_source[name], wanted)
+        previous = measurement.channel(name)
+        if name in from_source and previous is not None:
+            config = with_settings_from(config, from_source[name], wanted - previous.applied)
+        configs.append(config)
+    return _new_content(
+        measurement.source_name,
+        tuple(configs),
+        files,
+        store,
+        applied,
+        measurement.flat_target_enabled,
+        measurement.flat_target_reference_angle_deg,
+    )
+
+
+def _new_content(
+    source_name: str,
+    configs: tuple[ChannelConfig, ...],
+    files: Mapping[str, Sequence[MeasurementFileInput]],
+    store: SnapshotStore,
+    applied: Mapping[str, Collection[ChannelSetting]],
+    flat_target_enabled: bool,
+    flat_target_reference_angle_deg: float,
+) -> SnapshotContent:
     measured_channels = tuple(
         MeasurementChannel(
             channel.name,
@@ -97,7 +156,7 @@ def create_measurement(
         for channel in configs
     )
     measurement = MeasurementSource(
-        source.name, bool(flat_target_enabled), float(flat_target_reference_angle_deg), measured_channels
+        source_name, bool(flat_target_enabled), float(flat_target_reference_angle_deg), measured_channels
     )
     return measurement_content(measurement, configs, lambda ref: store.object_path(ref.sha256).read_bytes())
 
