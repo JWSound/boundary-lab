@@ -10,13 +10,19 @@ final resolution.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import Slot
 
-from blab.snapshots import SnapshotEntry
+from blab.snapshots import SnapshotContent, SnapshotEntry, SnapshotList
 from blab.snapshots.results import copy_results
-from blab.ui.main_window.canvas_states import selected_isobar_channels
+from blab.ui.main_window.canvas_states import (
+    CURVE_PLOT_STATES,
+    CanvasState,
+    isobar_state,
+    selected_isobar_channels,
+)
 from blab.ui.plot_overlays import HOLD_TOOLTIP, PlotOverlay
 from blab.ui.plots import (
     FINAL_ISOBAR_ANGLE_SAMPLES,
@@ -34,24 +40,42 @@ NON_CURVE_PLOTS = frozenset({"horizontal_isobar", "vertical_isobar"})
 MAIN_ISOBAR_ENTRY = "main"
 
 
-class OverlayPresenterMixin:
-    """Mixed into :class:`~blab.ui.main_window.window.MainWindow` beside ``PlotPresenterMixin``."""
+@dataclass(frozen=True)
+class _CachedProjection:
+    """What was computed for an entry's ``content`` under ``key`` (the projection options and toggles)."""
 
-    _overlay_cache: dict[str, tuple[Any, Any, dict[str, Any]]]
-    _isobar_projection_cache: dict[str, tuple[Any, Any, VisualizationProjection | None]]
+    content: SnapshotContent
+    key: Any
+    value: Any
+
+    def fits(self, entry: SnapshotEntry, key: Any) -> bool:
+        return self.content is entry.content and self.key == key
+
+
+class OverlayPresenterMixin:
+    """Mixed into :class:`~blab.ui.main_window.window.MainWindow` beside ``PlotPresenterMixin``.
+
+    The caches are only ever replaced, never changed in place, so the empty class defaults stay empty.
+    """
+
+    #: Per Overlay id: its curve-plot states by plot id.
+    _overlay_cache: dict[str, _CachedProjection] = {}
+    #: Per Overlay id: its final-resolution projection for the Isobar plots.
+    _isobar_projection_cache: dict[str, _CachedProjection] = {}
+
+    @property
+    def _snapshot_list(self) -> SnapshotList:
+        return self.snapshots.snapshots
 
     @Slot()
     def refresh_overlays(self) -> None:
         """Give every curve canvas the current Overlays (in list order, with their line types)."""
-        controller = getattr(self, "snapshots", None)
-        overlay_entries = () if controller is None else controller.snapshots.overlay_line_types()
-        previous = getattr(self, "_overlay_cache", {})
-        cache: dict[str, tuple[Any, Any, dict[str, Any]]] = {}
+        cache: dict[str, _CachedProjection] = {}
         by_plot: dict[str, list[PlotOverlay]] = {}
-        for entry, line_type in overlay_entries:
-            cached = self._overlay_plot_states(entry, previous.get(entry.id))
+        for entry, line_type in self._snapshot_list.overlay_line_types():
+            cached = self._overlay_plot_states(entry, self._overlay_cache.get(entry.id))
             cache[entry.id] = cached
-            for plot_id, state in cached[2].items():
+            for plot_id, state in cached.value.items():
                 by_plot.setdefault(plot_id, []).append(PlotOverlay(entry.name, line_type, state))
         self._overlay_cache = cache
         for plot_entry in self.plot_entries:
@@ -64,14 +88,14 @@ class OverlayPresenterMixin:
 
         Without results (no Main and no running solve) the list is empty and the dropdowns hide.
         """
-        controller = getattr(self, "snapshots", None)
-        overlays = () if controller is None else controller.snapshots.overlays_in_list_order()
-        has_results = controller is not None and (controller.solve_running or controller.snapshots.main is not None)
+        overlays = self._snapshot_list.overlays_in_list_order()
+        has_results = self.snapshots.solve_running or self._snapshot_list.main is not None
         entries = [(MAIN_ISOBAR_ENTRY, self._main_isobar_entry_name())] if has_results else []
         entries.extend((entry.id, entry.name) for entry in overlays)
         listed = {entry.id for entry in overlays}
-        cache = getattr(self, "_isobar_projection_cache", {})
-        self._isobar_projection_cache = {entry_id: value for entry_id, value in cache.items() if entry_id in listed}
+        self._isobar_projection_cache = {
+            entry_id: value for entry_id, value in self._isobar_projection_cache.items() if entry_id in listed
+        }
         for plot_id in NON_CURVE_PLOTS:
             canvas = self._isobar_plot_for_id(plot_id)
             canvas.setToolTip(HOLD_TOOLTIP if overlays else "")
@@ -81,10 +105,9 @@ class OverlayPresenterMixin:
                 self.redraw_isobar(plot_id)
 
     def _main_isobar_entry_name(self) -> str:
-        controller = getattr(self, "snapshots", None)
-        if controller is not None and controller.solve_running:
+        if self.snapshots.solve_running:
             return "Running solve"
-        main = None if controller is None else controller.displayed_entry
+        main = self.snapshots.displayed_entry
         return "Main" if main is None else main.name
 
     @Slot(str)
@@ -109,7 +132,7 @@ class OverlayPresenterMixin:
             freq_samples=FINAL_ISOBAR_FREQ_SAMPLES if final else None,
         )
         if dataset is None:
-            plot_entry.widget._draw_empty()
+            plot_entry.widget.show_empty()
         else:
             plot_entry.update(dataset)
 
@@ -120,12 +143,9 @@ class OverlayPresenterMixin:
     def shown_isobar_entry(self, canvas: IsobarCanvas) -> SnapshotEntry | None:
         """The Overlay an Isobar plot shows, or ``None`` while it shows Main."""
         entry_id = canvas.selected_entry_id
-        controller = getattr(self, "snapshots", None)
-        if controller is None or entry_id in (None, MAIN_ISOBAR_ENTRY):
+        if entry_id in (None, MAIN_ISOBAR_ENTRY) or not self._snapshot_list.is_overlay(entry_id):
             return None
-        if not controller.snapshots.is_overlay(entry_id):
-            return None
-        return controller.snapshots.entry(entry_id)
+        return self._snapshot_list.entry(entry_id)
 
     def _isobar_dataset(
         self, canvas: IsobarCanvas, main_dataset: VisualizationProjection | None
@@ -139,18 +159,15 @@ class OverlayPresenterMixin:
     def _overlay_isobar_projection(self, entry: SnapshotEntry) -> VisualizationProjection | None:
         """An Overlay's final-resolution projection for the Isobar plots, cached per entry."""
         options = self._projection_options(FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES)
-        cache = getattr(self, "_isobar_projection_cache", {})
-        cached = cache.get(entry.id)
-        if cached is None or cached[0] is not entry.content or cached[1] != options:
-            cached = (entry.content, options, self._project_entry(entry, options))
-            cache[entry.id] = cached
-            self._isobar_projection_cache = cache
-        return cached[2]
+        cached = self._isobar_projection_cache.get(entry.id)
+        if cached is None or not cached.fits(entry, options):
+            cached = _CachedProjection(entry.content, options, self._project_entry(entry, options))
+            self._isobar_projection_cache = {**self._isobar_projection_cache, entry.id: cached}
+        return cached.value
 
-    def _isobar_hold_target(self, plot_id: str) -> tuple[str, Any] | None:
+    def _isobar_hold_target(self, plot_id: str) -> tuple[str, CanvasState] | None:
         """Overlay 1's Isobar plot state for a right-click hold, with the plot's own channel selection."""
-        controller = getattr(self, "snapshots", None)
-        overlays = () if controller is None else controller.snapshots.overlays_in_list_order()
+        overlays = self._snapshot_list.overlays_in_list_order()
         if not overlays:
             return None
         entry = overlays[0]
@@ -159,14 +176,11 @@ class OverlayPresenterMixin:
         isobar = None if projection is None else selected_isobar_channels(canvas, projection.isobar)
         if isobar is None:
             return None
-        state = (
-            isobar.freq_hz,
-            isobar.angle_deg,
-            getattr(isobar, self._isobar_attribute(plot_id)),
-            isobar.clip_min_db,
-            isobar.clip_max_db,
-            FINAL_ISOBAR_SHADING,
-            self.preferences.isobar_contour_step_db,
+        state = isobar_state(
+            isobar,
+            self._isobar_attribute(plot_id),
+            shading=FINAL_ISOBAR_SHADING,
+            contour_step_db=self.preferences.isobar_contour_step_db,
         )
         return entry.name, state
 
@@ -189,13 +203,13 @@ class OverlayPresenterMixin:
         limits_key = None if limits is None else tuple(sorted((name, repr(limit)) for name, limit in limits.items()))
         return options, limits_key, self.spherical_spin_action.isChecked()
 
-    def _overlay_plot_states(self, entry: SnapshotEntry, cached) -> tuple[Any, Any, dict[str, Any]]:
+    def _overlay_plot_states(self, entry: SnapshotEntry, cached: _CachedProjection | None) -> _CachedProjection:
         key = self._overlay_projection_key()
-        if cached is not None and cached[0] is entry.content and cached[1] == key:
+        if cached is not None and cached.fits(entry, key):
             return cached
         projection = self._project_entry(entry, key[0])
         states = {} if projection is None else self._overlay_states_by_plot(projection)
-        return entry.content, key, states
+        return _CachedProjection(entry.content, key, states)
 
     def _project_entry(self, entry: SnapshotEntry, options) -> VisualizationProjection | None:
         results = copy_results(entry.content.results)
@@ -218,38 +232,9 @@ class OverlayPresenterMixin:
     def _overlay_states_by_plot(self, projection: VisualizationProjection) -> dict[str, Any]:
         """Each curve plot's ``update_plot`` arguments (Spinorama: its curves) for one projection."""
         states: dict[str, Any] = {}
-        if (impedance := projection.impedance) is not None:
-            states["acoustic_impedance"] = (
-                impedance.freq_hz,
-                impedance.radiator_names,
-                impedance.real,
-                impedance.imaginary,
-            )
-        if (electrical := projection.electrical_impedance) is not None:
-            states["electrical_impedance"] = (
-                electrical.freq_hz,
-                electrical.channel_names,
-                electrical.magnitude_ohm,
-                electrical.phase_deg,
-            )
-        if (response := projection.response) is not None:
-            states["on_axis_frequency_response"] = (
-                response.freq_hz,
-                response.angle_deg,
-                response.horizontal_spl_db,
-                response.channel_on_axis_names,
-                response.channel_on_axis_spl_db,
-                response.on_axis_phase_deg,
-                response.channel_on_axis_phase_deg,
-            )
+        for plot_id, state_of in CURVE_PLOT_STATES.items():
+            if (state := state_of(projection)) is not None:
+                states[plot_id] = state
+        if projection.response is not None:
             states["spinorama"] = self._spinorama_curves_for_projection(projection)
-        if (group_delay := projection.group_delay) is not None:
-            states["group_delay"] = (group_delay.freq_hz, group_delay.trace_names, group_delay.group_delay_ms)
-        if (excursion := projection.excursion) is not None:
-            states["transducer_excursion"] = (excursion.freq_hz, excursion.transducer_names, excursion.excursion_mm)
-        if (maximum := projection.max_spl) is not None:
-            states["max_spl"] = (maximum.freq_hz, maximum.channel_names, maximum.spl_db)
-        for plot_id in ("real_input_power", "interface_velocity", "interface_radiation"):
-            if (traces := getattr(projection, plot_id)) is not None:
-                states[plot_id] = (traces.freq_hz, traces.trace_names, traces.values)
         return states

@@ -244,6 +244,12 @@ class InteractivePlotCanvas(FigureCanvas):
             self._empty_plot_pending = True
             self._redraw_on_show = True
 
+    def show_empty(self, *, only_if_drawn: bool = False) -> None:
+        """Draw the plot without data; ``only_if_drawn`` skips a plot that shows no curves already."""
+        if only_if_drawn and getattr(self, "_plot_state", None) is None:
+            return
+        self._draw_empty()
+
     def _reset_plot_data(self) -> None:
         """Clear subclass data and interactions without rebuilding its axes."""
         raise NotImplementedError
