@@ -157,7 +157,7 @@ class SnapshotsController(QObject):
     def set_measurement_flat_target(self, entry_id: str, enabled: bool) -> None:
         """Switch a Measurement's own flat-target normalization (the channel editor on a Measurement Main)."""
         content = self._snapshots.entry(entry_id).content
-        if content.measurement is None or content.measurement.flat_target_enabled == bool(enabled):
+        if content.measurement is None or content.measurement.flat_target.enabled == bool(enabled):
             return
         self._edit(lambda: self._snapshots.replace_content(entry_id, with_flat_target_enabled(content, enabled)))
 

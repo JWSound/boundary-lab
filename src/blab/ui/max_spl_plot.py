@@ -21,6 +21,8 @@ from blab.ui.plots import (
     clear_plot_axes,
 )
 
+CALCULATE_TOOLTIP = "Configure maximum SPL channel Xmax and Pmax ratings"
+
 
 class MaxSplCanvas(RawCoordinatePlotCanvas):
     """Plot isolated maximum-SPL magnitude for eligible channels."""
@@ -35,7 +37,7 @@ class MaxSplCanvas(RawCoordinatePlotCanvas):
         self._plot_state = None
         super().__init__(self.figure, "Maximum SPL")
         self.calculate_action = QAction("Config", self)
-        self.calculate_action.setToolTip("Configure maximum SPL channel Xmax and Pmax ratings")
+        self.calculate_action.setToolTip(CALCULATE_TOOLTIP)
         self.calculate_action.setEnabled(False)
         self.trace_filter_menu = QMenu("Traces", self)
         self.trace_filter_action = QAction("Traces", self)

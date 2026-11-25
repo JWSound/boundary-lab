@@ -1,22 +1,24 @@
-"""Measurement entries: create them from a source entry and files, and rebuild their derived results."""
+"""Measurements: create them from a source entry and files, and rebuild their derived results."""
 
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from blab.config import ChannelConfig
-from blab.measurements.files import read_measurement_files
+from blab.measurements.files import MeasurementFile, parse_measurement_files
 from blab.measurements.model import (
     ChannelSetting,
+    FlatTarget,
     MeasurementChannel,
     MeasurementFileRef,
-    MeasurementSource,
+    MeasurementRecord,
     neutralized,
     with_settings_from,
 )
+from blab.measurements.resampling import MeasurementSetError
 from blab.measurements.synthesis import MeasurementDataset, build_measurement_dataset
 from blab.snapshots.model import SnapshotContent, SnapshotEntry
 from blab.snapshots.store import SnapshotStore
@@ -25,7 +27,7 @@ from blab.snapshots.store import SnapshotStore
 MeasurementFileInput = str | Path | MeasurementFileRef
 
 
-def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> tuple[bool, float]:
+def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> FlatTarget:
     """The flat-target switch and reference angle a new Measurement copies from ``source``.
 
     A Measurement source passes on its own values. For a solve the switch is its dataset's and the angle is
@@ -33,10 +35,16 @@ def source_flat_target(source: SnapshotEntry, *, reference_angle_deg: float) -> 
     """
 
     if source.content.measurement is not None:
-        measured = source.content.measurement
-        return measured.flat_target_enabled, measured.flat_target_reference_angle_deg
+        return source.content.measurement.flat_target
     dataset = source.content.results.get("live_dataset")
-    return bool(getattr(dataset, "flat_target_normalization_enabled", True)), float(reference_angle_deg)
+    return FlatTarget(getattr(dataset, "flat_target_normalization_enabled", True), reference_angle_deg)
+
+
+def measurement_source(entry: SnapshotEntry, entries: Iterable[SnapshotEntry]) -> SnapshotEntry | None:
+    """The entry the Measurement ``entry`` was made from, by name among ``entries``; None when it is gone."""
+
+    name = entry.content.measurement.source_name
+    return next((other for other in entries if other is not entry and other.name == name), None)
 
 
 def source_channel_configs(source: SnapshotEntry) -> tuple[ChannelConfig, ...]:
@@ -72,15 +80,14 @@ def create_measurement(
     store: SnapshotStore,
     *,
     applied: Mapping[str, Collection[ChannelSetting]],
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> SnapshotContent:
     """Measurement content from ``source``'s settings for the selected ``channels`` and their files.
 
     Channels keep the source's order (``source_channel_configs``); a channel not selected is left out completely. Each channel's settings
     not in ``applied[name]`` are stored neutral. Usable files are copied unchanged into ``store``; rejected ones
-    (see ``read_measurement_files``) are not kept. Raises ``MeasurementSetError`` when the files can't form a
-    Measurement. Add the result with ``SnapshotList.add_measurement``.
+    (see ``read_measurement_files``) are not kept. Raises ``MeasurementSetError`` when a file can't be read or
+    the files can't form a Measurement. Add the result with ``SnapshotList.add_measurement``.
     """
 
     selected = set(channels)
@@ -89,9 +96,7 @@ def create_measurement(
         for channel in source_channel_configs(source)
         if channel.name in selected
     )
-    return _new_content(
-        source.name, configs, files, store, applied, flat_target_enabled, flat_target_reference_angle_deg
-    )
+    return _new_content(source.name, configs, files, store, applied, flat_target)
 
 
 def edit_measurement(
@@ -133,8 +138,7 @@ def edit_measurement(
         files,
         store,
         applied,
-        measurement.flat_target_enabled,
-        measurement.flat_target_reference_angle_deg,
+        measurement.flat_target,
     )
 
 
@@ -144,8 +148,7 @@ def _new_content(
     files: Mapping[str, Sequence[MeasurementFileInput]],
     store: SnapshotStore,
     applied: Mapping[str, Collection[ChannelSetting]],
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> SnapshotContent:
     measured_channels = tuple(
         MeasurementChannel(
@@ -155,14 +158,12 @@ def _new_content(
         )
         for channel in configs
     )
-    measurement = MeasurementSource(
-        source_name, bool(flat_target_enabled), float(flat_target_reference_angle_deg), measured_channels
-    )
-    return measurement_content(measurement, configs, lambda ref: store.object_path(ref.sha256).read_bytes())
+    measurement = MeasurementRecord(source_name, flat_target, measured_channels)
+    return measurement_content(measurement, configs, partial(measurement_file_bytes, store=store))
 
 
 def measurement_content(
-    measurement: MeasurementSource,
+    measurement: MeasurementRecord,
     channel_configs: Sequence[ChannelConfig],
     read: Callable[[MeasurementFileRef], bytes],
 ) -> SnapshotContent:
@@ -187,10 +188,7 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
     measurement = content.measurement
     if measurement is None:
         raise ValueError("Only a Measurement has its own flat-target switch.")
-    dataset = content.results["live_dataset"]
-    rebuilt = dataclasses.replace(
-        dataset, results=dict(dataset.results), flat_target_normalization_enabled=bool(enabled)
-    )
+    rebuilt = content.results["live_dataset"].copied(flat_target_enabled=enabled)
     return SnapshotContent(
         None,
         content.channel_configs,
@@ -199,18 +197,23 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
     )
 
 
-def _store_usable_files(paths: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
-    named: list[tuple[MeasurementFileRef | Path, str, bytes]] = []
-    for item in paths:
-        item = item if isinstance(item, MeasurementFileRef) else Path(item)
-        named.append((item, measurement_file_name(item), measurement_file_bytes(item, store)))
-    usable, _rejected = read_measurement_files((name, data) for _, name, data in named)
-    kept = {file.name for file in usable}
+def _read(item: MeasurementFileInput, store: SnapshotStore) -> bytes:
+    try:
+        return measurement_file_bytes(item, store)
+    except OSError as error:
+        name = measurement_file_name(item)
+        raise MeasurementSetError(f"{name} can't be read ({error.strerror or error})") from error
+
+
+def _store_usable_files(items: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
+    """Copy the usable ``items`` into ``store``; a result is matched to its input by position, not name."""
+
+    inputs = [item if isinstance(item, MeasurementFileRef) else Path(item) for item in items]
+    results = parse_measurement_files((measurement_file_name(item), _read(item, store)) for item in inputs)
     refs = []
-    for item, name, _data in named:
-        if name not in kept:
+    for item, result in zip(inputs, results, strict=True):
+        if not isinstance(result, MeasurementFile):
             continue
-        kept.discard(name)
         if isinstance(item, MeasurementFileRef):
             refs.append(item)
         else:

@@ -31,9 +31,9 @@ from PySide6.QtWidgets import (
 )
 
 from blab.config import ChannelConfig
-from blab.measurements.files import MeasurementFile, Plane, RejectedFile, read_measurement_files
+from blab.measurements.files import MeasurementFile, Plane, RejectedFile, parse_measurement_files
 from blab.measurements.model import ChannelSetting
-from blab.measurements.resampling import MeasurementSetError, preview_channel
+from blab.measurements.resampling import MeasurementSetError, format_angles, preview_channel
 from blab.snapshots import SnapshotEntry
 from blab.snapshots.measurement import MeasurementFileInput, measurement_file_name, source_channel_configs
 
@@ -41,6 +41,7 @@ MEASUREMENT_FILE_FILTER = "Measurements (*.frd *.txt);;All files (*)"
 NO_USABLE_FILES = "No selected channel has a usable measurement file."
 CHANNEL_LEFT_OUT = "No usable files – channel left out"
 SOURCE_GONE_TOOLTIP = "Source '{name}' no longer exists"
+CHANNEL_GONE_TOOLTIP = "Source '{name}' no longer has channel '{channel}'"
 REJECTED_COLOR = QColor("red")
 SETTING_LABELS = {
     ChannelSetting.HPF: "HPF",
@@ -55,7 +56,8 @@ SETTING_LABELS = {
 class MeasurementSelection:
     """What the pop-up collects: the source entry, the selected channels and per channel settings and files.
 
-    ``applied`` and ``files`` are keyed by channel name and may hold channels that are not selected.
+    ``applied`` and ``files`` are keyed by channel name and may hold channels that are not selected. ``files``
+    holds only the files the pop-up found usable.
     """
 
     source_id: str
@@ -72,8 +74,8 @@ class MeasurementChannelRow(QGroupBox):
         self.name = channel.name
         self._read_file = read_file
         self._files: list[MeasurementFileInput] = []
-        self.usable: tuple[MeasurementFile, ...] = ()
-        self.rejected: tuple[RejectedFile, ...] = ()
+        #: One parse result per file in ``files``, in the same order (files can share a name).
+        self._results: tuple[MeasurementFile | RejectedFile, ...] = ()
         self.setCheckable(True)
         self.setChecked(True)
         self.setToolTip("Untick to leave this channel out of the Measurement, including Sum")
@@ -124,6 +126,21 @@ class MeasurementChannelRow(QGroupBox):
     def files(self) -> tuple[MeasurementFileInput, ...]:
         return tuple(self._files)
 
+    @property
+    def usable(self) -> tuple[MeasurementFile, ...]:
+        return tuple(result for result in self._results if isinstance(result, MeasurementFile))
+
+    @property
+    def rejected(self) -> tuple[RejectedFile, ...]:
+        return tuple(result for result in self._results if isinstance(result, RejectedFile))
+
+    @property
+    def usable_files(self) -> tuple[MeasurementFileInput, ...]:
+        """The files that gave a usable measurement; rejected and unreadable ones are never read again."""
+        return tuple(
+            item for item, result in zip(self._files, self._results, strict=True) if isinstance(result, MeasurementFile)
+        )
+
     def applied(self) -> frozenset[ChannelSetting]:
         return frozenset(setting for setting, box in self.setting_boxes.items() if box.isChecked())
 
@@ -146,27 +163,29 @@ class MeasurementChannelRow(QGroupBox):
         self._reparse()
 
     def _reparse(self) -> None:
-        sources: list[tuple[str, bytes]] = []
-        unreadable: list[RejectedFile] = []
-        for item in self._files:
+        readable: list[tuple[int, str, bytes]] = []
+        results: list[MeasurementFile | RejectedFile | None] = [None] * len(self._files)
+        for index, item in enumerate(self._files):
             name = measurement_file_name(item)
             try:
-                sources.append((name, self._read_file(item)))
+                readable.append((index, name, self._read_file(item)))
             except OSError as error:
-                unreadable.append(RejectedFile(name, f"can't be read ({error.strerror or error})"))
-        usable, rejected = read_measurement_files(sources)
-        self.usable, self.rejected = usable, (*rejected, *unreadable)
+                results[index] = RejectedFile(name, f"can't be read ({error.strerror or error})")
+        parsed = parse_measurement_files((name, data) for _index, name, data in readable)
+        for (index, _name, _data), result in zip(readable, parsed, strict=True):
+            results[index] = result
+        self._results = tuple(results)
         self._update_preview()
 
     def _update_preview(self) -> None:
-        reasons = {file.name: file.reason for file in self.rejected}
         self.file_list.clear()
-        for item in self._files:
+        for item, result in zip(self._files, self._results, strict=True):
             name = measurement_file_name(item)
-            row = QListWidgetItem(name if name not in reasons else f"{name} – {reasons[name]}")
-            if name in reasons:
+            row = QListWidgetItem(name)
+            if isinstance(result, RejectedFile):
+                row.setText(f"{name} – {result.reason}")
                 row.setForeground(QBrush(REJECTED_COLOR))
-                row.setToolTip(f"Not used: {reasons[name]}")
+                row.setToolTip(f"Not used: {result.reason}")
             self.file_list.addItem(row)
         self.remove_files_button.setEnabled(bool(self._files))
         if not self.usable:
@@ -174,7 +193,7 @@ class MeasurementChannelRow(QGroupBox):
             self.status_label.setText(CHANNEL_LEFT_OUT if self.selected and self._files else "")
             return
         preview = preview_channel(self.name, self.usable)
-        lines = [f"{plane.value.capitalize()}: {_angles_text(preview.angles_deg[plane])}" for plane in Plane]
+        lines = [f"{plane.value.capitalize()}: {format_angles(preview.angles_deg[plane])}" for plane in Plane]
         lines.extend(str(note) for note in preview.notes)
         self.preview_label.setText("\n".join(lines))
         self.status_label.setText(preview.problem or "")
@@ -184,9 +203,11 @@ class MeasurementDialog(QDialog):
     """Pick a source entry, its channels and settings, and files per channel; ``submit`` creates the result.
 
     ``submit`` raises :class:`MeasurementSetError` (shown in the dialog, which stays open) when the files
-    can't form a Measurement; otherwise the dialog closes. Edit… passes ``initial`` and, when the edited
-    Measurement's source no longer exists, the Measurement itself as ``source_gone``: it is offered as
-    "<source> (deleted)" with only its own channels, and settings it doesn't apply can't be ticked.
+    can't form a Measurement; otherwise the dialog closes. Edit… passes ``initial`` and the ``edited``
+    Measurement. While its own source is chosen, a channel of the Measurement that the source no longer has
+    keeps a row with the Measurement's own settings. When the source no longer exists (``source_gone``), the
+    Measurement itself is offered as "<source> (deleted)" with only its own channels. Either way a setting
+    the Measurement doesn't apply has no value to copy, so it can't be ticked.
     """
 
     def __init__(
@@ -199,7 +220,8 @@ class MeasurementDialog(QDialog):
         source_id: str | None = None,
         initial: MeasurementSelection | None = None,
         confirm_source_change: Callable[[SnapshotEntry], bool] | None = None,
-        source_gone: SnapshotEntry | None = None,
+        edited: SnapshotEntry | None = None,
+        source_gone: bool = False,
         title: str = "Add Measurement Data",
         submit_text: str = "Create",
         parent: QWidget | None = None,
@@ -209,7 +231,7 @@ class MeasurementDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(640, 640)
         self._sources = {entry.id: entry for entry in sources}
-        self._source_gone = source_gone
+        self._edited = edited
         self._pick_files = pick_files
         self._read_file = read_file
         self._submit = submit
@@ -222,10 +244,12 @@ class MeasurementDialog(QDialog):
         self.source_combo.setToolTip("The entry whose channels and channel settings the Measurement uses")
         for entry in sources:
             self.source_combo.addItem(entry.name, entry.id)
-        if source_gone is not None:
-            self._sources[source_gone.id] = source_gone
-            self.source_combo.insertItem(0, f"{source_gone.content.measurement.source_name} (deleted)", source_gone.id)
+        if edited is not None and source_gone:
+            self._sources[edited.id] = edited
+            self.source_combo.insertItem(0, f"{edited.content.measurement.source_name} (deleted)", edited.id)
         start_id = initial.source_id if initial is not None else source_id
+        #: The edited Measurement's own source (the Measurement itself when that is gone).
+        self._own_source_id = start_id if edited is not None else None
         index = self.source_combo.findData(start_id)
         self.source_combo.setCurrentIndex(max(index, 0))
 
@@ -279,7 +303,7 @@ class MeasurementDialog(QDialog):
             str(self.source_combo.currentData()),
             tuple(row.name for row in self._rows if row.selected and row.usable),
             {row.name: row.applied() for row in self._rows},
-            {row.name: row.files for row in self._rows},
+            {row.name: row.usable_files for row in self._rows},
         )
 
     # -- actions --------------------------------------------------------------------
@@ -300,14 +324,24 @@ class MeasurementDialog(QDialog):
         return True
 
     def _build_rows(self) -> None:
-        """One row per channel of the source; a channel of the same name keeps its selection and files."""
+        """One row per channel of the source; a channel of the same name keeps its selection and files.
+
+        While Edit… shows the Measurement's own source, the Measurement's channels the source lacks follow.
+        """
         previous = {row.name: row for row in self._rows}
         for row in self._rows:
             self._channels_layout.removeWidget(row)
             row.deleteLater()
         self._rows = []
         source = self.source
-        for channel in () if source is None else source_channel_configs(source):
+        configs = list(() if source is None else source_channel_configs(source))
+        from_source = {channel.name for channel in configs}
+        own_source = self._edited is not None and self.source_combo.currentData() == self._own_source_id
+        if own_source:
+            configs.extend(
+                channel for channel in self._edited.content.channel_configs if channel.name not in from_source
+            )
+        for channel in configs:
             row = MeasurementChannelRow(channel, self._read_file, self._channels_widget)
             row.add_files_button.clicked.connect(lambda _checked=False, row=row: self._add_files(row))
             old = previous.get(channel.name)
@@ -317,14 +351,19 @@ class MeasurementDialog(QDialog):
                 row.add_files(old.files)
             self._channels_layout.insertWidget(len(self._rows), row)
             self._rows.append(row)
-        if source is not None and source is self._source_gone:
-            self._lock_settings_without_source(source)
+        if own_source:
+            self._lock_settings_without_values(gone=source is self._edited, from_source=from_source)
 
-    def _lock_settings_without_source(self, measurement: SnapshotEntry) -> None:
-        """Without the source, a setting the Measurement stores neutral has no value to apply again."""
-        stored = measurement.content.measurement
-        tooltip = SOURCE_GONE_TOOLTIP.format(name=stored.source_name)
+    def _lock_settings_without_values(self, *, gone: bool, from_source: set[str]) -> None:
+        """A setting the Measurement stores neutral has no value to apply again without its source channel."""
+        stored = self._edited.content.measurement
         for row in self._rows:
+            if gone:
+                tooltip = SOURCE_GONE_TOOLTIP.format(name=stored.source_name)
+            elif row.name not in from_source:
+                tooltip = CHANNEL_GONE_TOOLTIP.format(name=stored.source_name, channel=row.name)
+            else:
+                continue
             channel = stored.channel(row.name)
             applied = frozenset() if channel is None else channel.applied
             for setting, box in row.setting_boxes.items():
@@ -355,16 +394,3 @@ class MeasurementDialog(QDialog):
         files = self._pick_files(self)
         if files:
             row.add_files(tuple(Path(item) if isinstance(item, str) else item for item in files))
-
-
-def _angles_text(angles: Sequence[float]) -> str:
-    if not angles:
-        return "none"
-    count = f"({len(angles)} angle{'s' if len(angles) != 1 else ''})"
-    if len(angles) == 1:
-        return f"{_angle(angles[0])}° {count}"
-    return f"{_angle(min(angles))}° … {_angle(max(angles))}° {count}"
-
-
-def _angle(angle: float) -> str:
-    return f"−{-angle:g}" if angle < 0 else f"{angle:g}"

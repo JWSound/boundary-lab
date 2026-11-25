@@ -16,7 +16,7 @@ from blab.live import (
     TransducerMotionDataset,
 )
 from blab.max_spl import MaxSplLimit
-from blab.measurements.synthesis import MeasurementDataset, measurement_projection_datasets
+from blab.measurements.synthesis import MeasurementDataset, measurement_projection, synthesize_channels
 from blab.polar_channels import PolarChannelBasis, finite_pressure_spl
 from blab.postprocess import PrepConfig, _normalize_plane_to_reference_angle, prepare_visualization_data_from_arrays
 from blab.spinorama import SpinoramaCurves, compute_spinorama_from_planes
@@ -294,10 +294,7 @@ class ResultProjectionService:
         interface_velocity: InterfaceVelocityDataset | None = None,
         interface_radiation: InterfaceRadiationDataset | None = None,
     ) -> VisualizationProjection | None:
-        dataset.set_channel_synthesis(
-            channels,
-            flat_target_reference_angle_deg=options.horizontal_reference_angle_deg,
-        )
+        synthesize_channels(dataset, channels, reference_angle_deg=options.horizontal_reference_angle_deg)
         excursion = None
         if transducer_motion is not None:
             excursion_arrays = transducer_motion.as_excursion_arrays(dataset)
@@ -445,13 +442,10 @@ class ResultProjectionService:
         Measurements have no impedance, sphere, motion or electrical data. The horizontal Isobar is normalized to
         the Measurement's own reference angle, as a solve's is to the flat-target angle (the preference).
         """
-        options = replace(options, horizontal_reference_angle_deg=dataset.flat_target_reference_angle_deg)
-        dataset.set_channel_synthesis(channels)
-        corrected, uncorrected = measurement_projection_datasets(dataset)
-        directivity = self._prepare_solve(corrected, channels, options)
-        raw = directivity
-        if dataset.flat_target_normalization_enabled:
-            raw = self._prepare_solve(uncorrected, channels, options)
+        plan = measurement_projection(dataset, channels)
+        options = replace(options, horizontal_reference_angle_deg=plan.reference_angle_deg)
+        directivity = self._prepare_solve(plan.directivity, channels, options)
+        raw = directivity if plan.raw is None else self._prepare_solve(plan.raw, channels, options)
         if directivity is None or raw is None:
             return None
         return VisualizationProjection(

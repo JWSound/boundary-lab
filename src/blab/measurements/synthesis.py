@@ -4,7 +4,7 @@ The resampled complex response per channel and plane takes the place of a solve'
 existing channel synthesis applies the channel settings. A :class:`MeasurementDataset` differs from a solve in
 three ways: voltage is never applied, there is no distance correction, and its flat-target switch and reference
 angle are its own (copied from the source) rather than the project preferences. Flat-target normalization feeds
-only the spinorama and Isobar plots; :func:`measurement_projection_datasets` gives the two datasets for that.
+only the spinorama and Isobar plots; :func:`measurement_projection` gives the datasets for that.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import numpy as np
 from blab.config import ChannelConfig
 from blab.live import LiveSolveDataset
 from blab.measurements.files import Plane, read_measurement_files
-from blab.measurements.model import MeasurementFileRef, MeasurementSource
+from blab.measurements.model import FlatTarget, MeasurementFileRef, MeasurementRecord
 from blab.measurements.resampling import MeasurementSet, PlaneNote, resample_channels
 from blab.solvers.base import FrequencyResult
 
@@ -28,10 +28,16 @@ class MeasurementDataset(LiveSolveDataset):
     """A live dataset synthesized from measured data; ``channel_notes`` lists how each channel's planes were completed.
 
     Its flat-target switch and reference angle are fixed at construction: channel synthesis updates only the
-    channel settings.
+    channel settings (see :meth:`set_channel_synthesis`).
     """
 
     channel_notes: Mapping[str, tuple[PlaneNote, ...]] = field(default_factory=dict)
+
+    def copied(self, *, flat_target_enabled: bool | None = None) -> MeasurementDataset:
+        """An independent copy (own results mapping), optionally with another flat-target switch."""
+
+        enabled = self.flat_target_normalization_enabled if flat_target_enabled is None else bool(flat_target_enabled)
+        return dataclasses.replace(self, results=dict(self.results), flat_target_normalization_enabled=enabled)
 
     def set_channel_synthesis(
         self,
@@ -40,15 +46,37 @@ class MeasurementDataset(LiveSolveDataset):
         flat_target_reference_angle_deg: float | None = None,
         flat_target_enabled: bool | None = None,
     ) -> None:
+        """Update the channel settings only: the flat target is the Measurement's own.
+
+        The shared solve projection passes a reference angle; a Measurement projection passes its own. A
+        flat-target value that differs from the dataset's raises ``ValueError`` instead of being ignored.
+        """
+        if (
+            flat_target_enabled is not None and bool(flat_target_enabled) != self.flat_target_normalization_enabled
+        ) or (
+            flat_target_reference_angle_deg is not None
+            and float(flat_target_reference_angle_deg) != self.flat_target_reference_angle_deg
+        ):
+            raise ValueError("A Measurement keeps its own flat target; change it on the Measurement itself.")
         self.channel_configs = tuple(channels)
+
+
+def synthesize_channels(
+    dataset: LiveSolveDataset, channels: tuple[ChannelConfig, ...], *, reference_angle_deg: float
+) -> None:
+    """Apply ``channels`` to ``dataset``; a solve takes ``reference_angle_deg``, a Measurement keeps its own."""
+
+    if isinstance(dataset, MeasurementDataset):
+        dataset.set_channel_synthesis(channels)
+    else:
+        dataset.set_channel_synthesis(channels, flat_target_reference_angle_deg=reference_angle_deg)
 
 
 def measurement_dataset(
     measured: MeasurementSet,
     channel_configs: tuple[ChannelConfig, ...],
     *,
-    flat_target_enabled: bool,
-    flat_target_reference_angle_deg: float,
+    flat_target: FlatTarget,
 ) -> MeasurementDataset:
     """A dataset whose per-frequency results hold each measured channel as one excitation."""
 
@@ -60,8 +88,8 @@ def measurement_dataset(
         angles,
         radiator_names=np.asarray([], dtype=str),
         channel_configs=tuple(channel_configs),
-        flat_target_normalization_enabled=bool(flat_target_enabled),
-        flat_target_reference_angle_deg=float(flat_target_reference_angle_deg),
+        flat_target_normalization_enabled=flat_target.enabled,
+        flat_target_reference_angle_deg=flat_target.reference_angle_deg,
         polar_observation_distance_m=0.0,
         voltage_channel_names=frozenset(),
         channel_notes={channel.name: channel.notes for channel in measured.channels},
@@ -83,7 +111,7 @@ def measurement_dataset(
 
 
 def build_measurement_dataset(
-    source: MeasurementSource,
+    source: MeasurementRecord,
     channel_configs: tuple[ChannelConfig, ...],
     read: Callable[[MeasurementFileRef], bytes],
 ) -> MeasurementDataset:
@@ -96,17 +124,27 @@ def build_measurement_dataset(
     return measurement_dataset(
         resample_channels(files_by_channel),
         channel_configs,
-        flat_target_enabled=source.flat_target_enabled,
-        flat_target_reference_angle_deg=source.flat_target_reference_angle_deg,
+        flat_target=source.flat_target,
     )
 
 
-def measurement_projection_datasets(dataset: MeasurementDataset) -> tuple[MeasurementDataset, MeasurementDataset]:
-    """Independent copies for the ``(spinorama and Isobar, on-axis and group delay)`` projections.
+@dataclass(frozen=True)
+class MeasurementProjection:
+    """What to project for a Measurement, and with which horizontal reference angle.
 
-    The first keeps the Measurement's flat-target setting; the second is never flat-target normalized.
+    ``directivity`` feeds the spinorama and both Isobars with the Measurement's own flat target. ``raw`` feeds
+    the on-axis response and group delay and is never flat-target normalized; it is None when the flat target
+    is off, because ``directivity`` already is raw then.
     """
 
-    corrected = dataclasses.replace(dataset, results=dict(dataset.results))
-    uncorrected = dataclasses.replace(dataset, results=dict(dataset.results), flat_target_normalization_enabled=False)
-    return corrected, uncorrected
+    reference_angle_deg: float
+    directivity: MeasurementDataset
+    raw: MeasurementDataset | None
+
+
+def measurement_projection(dataset: MeasurementDataset, channels: tuple[ChannelConfig, ...]) -> MeasurementProjection:
+    """Apply ``channels`` and give independent datasets for each projection, at the Measurement's own angle."""
+
+    dataset.set_channel_synthesis(channels)
+    raw = dataset.copied(flat_target_enabled=False) if dataset.flat_target_normalization_enabled else None
+    return MeasurementProjection(dataset.flat_target_reference_angle_deg, dataset.copied(), raw)

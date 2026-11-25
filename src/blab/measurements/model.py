@@ -1,4 +1,4 @@
-"""What a Measurement keeps: its source, flat-target settings and per-channel imported files (ADR 0008)."""
+"""What a Measurement keeps (its record): source name, flat-target settings and per-channel imported files (ADR 0008)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,18 @@ class ChannelSetting(StrEnum):
 
 
 @dataclass(frozen=True)
+class FlatTarget:
+    """Flat-target normalization: whether it is on and the horizontal reference angle it normalizes to."""
+
+    enabled: bool
+    reference_angle_deg: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "enabled", bool(self.enabled))
+        object.__setattr__(self, "reference_angle_deg", float(self.reference_angle_deg))
+
+
+@dataclass(frozen=True)
 class MeasurementFileRef:
     """One imported file kept unchanged in the snapshot store, by content hash and original base name."""
 
@@ -38,7 +50,7 @@ class MeasurementChannel:
 
 
 @dataclass(frozen=True)
-class MeasurementSource:
+class MeasurementRecord:
     """A Measurement's own data: source name, flat-target settings and selected channels in source order.
 
     The flat-target switch and reference angle are copied from the source at creation; projection uses them
@@ -46,8 +58,7 @@ class MeasurementSource:
     """
 
     source_name: str
-    flat_target_enabled: bool
-    flat_target_reference_angle_deg: float
+    flat_target: FlatTarget
     channels: tuple[MeasurementChannel, ...]
 
     @property
@@ -57,14 +68,29 @@ class MeasurementSource:
     def channel(self, name: str) -> MeasurementChannel | None:
         return next((channel for channel in self.channels if channel.name == name), None)
 
-    def with_flat_target_enabled(self, enabled: bool) -> MeasurementSource:
-        return replace(self, flat_target_enabled=bool(enabled))
+    def with_flat_target_enabled(self, enabled: bool) -> MeasurementRecord:
+        return replace(self, flat_target=replace(self.flat_target, enabled=enabled))
+
+    def with_channel_edits(self, before: Iterable[ChannelConfig], after: Iterable[ChannelConfig]) -> MeasurementRecord:
+        """Mark each setting that changed from ``before`` to ``after`` as applied, so Edit… keeps it."""
+
+        old = {channel.name: channel for channel in before}
+        new = {channel.name: channel for channel in after}
+        return replace(
+            self,
+            channels=tuple(
+                replace(channel, applied=channel.applied | changed_settings(old[channel.name], new[channel.name]))
+                if channel.name in old and channel.name in new
+                else channel
+                for channel in self.channels
+            ),
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {
             "source_name": self.source_name,
-            "flat_target_enabled": self.flat_target_enabled,
-            "flat_target_reference_angle_deg": self.flat_target_reference_angle_deg,
+            "flat_target_enabled": self.flat_target.enabled,
+            "flat_target_reference_angle_deg": self.flat_target.reference_angle_deg,
             "channels": [
                 {
                     "name": channel.name,
@@ -76,11 +102,10 @@ class MeasurementSource:
         }
 
     @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> MeasurementSource:
+    def from_json(cls, raw: dict[str, Any]) -> MeasurementRecord:
         return cls(
             str(raw["source_name"]),
-            bool(raw["flat_target_enabled"]),
-            float(raw["flat_target_reference_angle_deg"]),
+            FlatTarget(bool(raw["flat_target_enabled"]), float(raw["flat_target_reference_angle_deg"])),
             tuple(
                 MeasurementChannel(
                     str(channel["name"]),
@@ -97,6 +122,22 @@ def _file_ref(raw: dict[str, Any]) -> MeasurementFileRef:
     if len(sha256) != 64 or not name or "/" in name or "\\" in name or name in {".", ".."}:
         raise ValueError(f"Invalid measurement file reference {raw!r}.")
     return MeasurementFileRef(sha256, name)
+
+
+def changed_settings(before: ChannelConfig, after: ChannelConfig) -> frozenset[ChannelSetting]:
+    """The settings whose values differ between ``before`` and ``after``; voltage is no setting here."""
+
+    return frozenset(
+        setting
+        for setting, differs in (
+            (ChannelSetting.HPF, before.hpf != after.hpf),
+            (ChannelSetting.LPF, before.lpf != after.lpf),
+            (ChannelSetting.TRIM, before.level_db != after.level_db),
+            (ChannelSetting.DELAY, before.delay_ms != after.delay_ms),
+            (ChannelSetting.POLARITY, before.polarity != after.polarity),
+        )
+        if differs
+    )
 
 
 def neutralized(channel: ChannelConfig, applied: Iterable[ChannelSetting]) -> ChannelConfig:

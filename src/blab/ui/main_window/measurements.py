@@ -14,6 +14,7 @@ from blab.snapshots.measurement import (
     create_measurement,
     edit_measurement,
     measurement_file_bytes,
+    measurement_source,
     source_flat_target,
 )
 from blab.ui.measurement_dialog import MEASUREMENT_FILE_FILTER, MeasurementDialog, MeasurementSelection
@@ -52,7 +53,7 @@ class MeasurementsMixin:
             entry = self.snapshots.snapshots.entry(entry_id)
             measurement = entry.content.measurement
             sources = [other for other in self.snapshots.snapshots.entries_in_list_order() if other is not entry]
-            source = next((other for other in sources if other.name == measurement.source_name), None)
+            source = measurement_source(entry, sources)
             initial = MeasurementSelection(
                 entry.id if source is None else source.id,
                 tuple(channel.name for channel in measurement.channels),
@@ -67,7 +68,8 @@ class MeasurementsMixin:
                     submit=lambda selection: self._apply_measurement_edit(entry_id, initial.source_id, selection),
                     initial=initial,
                     confirm_source_change=self._confirm_measurement_source_change,
-                    source_gone=entry if source is None else None,
+                    edited=entry,
+                    source_gone=source is None,
                     title=f"Edit '{entry.name}'",
                     submit_text="Apply",
                     parent=self,
@@ -115,17 +117,14 @@ class MeasurementsMixin:
         self.show_status(f"Added '{entry.name}' from '{source.name}'")
 
     def _measurement_from_source(self, source: SnapshotEntry, selection: MeasurementSelection) -> SnapshotContent:
-        enabled, reference_angle = source_flat_target(
-            source, reference_angle_deg=self.preferences.horizontal_normalization_angle
-        )
+        flat_target = source_flat_target(source, reference_angle_deg=self.preferences.horizontal_normalization_angle)
         return create_measurement(
             source,
             selection.channels,
             selection.files,
             self.snapshots.store,
             applied=selection.applied,
-            flat_target_enabled=enabled,
-            flat_target_reference_angle_deg=reference_angle,
+            flat_target=flat_target,
         )
 
     def _apply_measurement_edit(self, entry_id: str, source_id: str, selection: MeasurementSelection) -> None:

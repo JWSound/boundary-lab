@@ -361,9 +361,9 @@ def test_first_solve_makes_no_previous_snapshot():
 
 
 def measurement():
-    from blab.measurements.model import MeasurementSource
+    from blab.measurements.model import FlatTarget, MeasurementRecord
 
-    return SnapshotContent(None, (), {}, measurement=MeasurementSource("Latest", True, 0.0, ()))
+    return SnapshotContent(None, (), {}, measurement=MeasurementRecord("Latest", FlatTarget(True, 0.0), ()))
 
 
 def test_a_measurement_goes_directly_below_latest_and_leaves_main_and_overlays_alone():

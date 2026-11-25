@@ -318,6 +318,7 @@ def _measured_list(tmp_path, store):
     """A list with Latest, a grouped Main Measurement and a Snapshot Overlay; files written from a known basis."""
     from tests.test_measurement_synthesis import ALL_SETTINGS, NAMES, _frd_files, _source
 
+    from blab.measurements.model import FlatTarget
     from blab.snapshots.measurement import create_measurement
 
     snapshots = SnapshotList()
@@ -329,8 +330,7 @@ def _measured_list(tmp_path, store):
         _frd_files(tmp_path / "files"),
         store,
         applied={"woofer": ALL_SETTINGS, "tweeter": frozenset()},
-        flat_target_enabled=True,
-        flat_target_reference_angle_deg=10.0,
+        flat_target=FlatTarget(True, 10.0),
     )
     measured = snapshots.add_measurement(content, name="Prototype")
     snapshots.create_group("Measured", [measured.id])

@@ -123,9 +123,76 @@ def test_the_preview_lists_angles_per_plane_red_files_and_notes(main_window, mon
     red = [item for item in files if item.foreground().color() == QColor("red")]
     assert [item.text() for item in red] == ["junk.frd – no plane token (hor, ver, h or v) in the file name"]
     preview = row.preview_label.text()
-    assert "Horizontal: 0° … 30° (2 angles)" in preview
-    assert "Vertical: 0° (1 angle)" in preview
+    assert "Horizontal: 0°, +30°" in preview.splitlines()
+    assert "Vertical: 0°" in preview.splitlines()
     assert "horizontal mirrored from 0…+30°" in preview
+
+
+def _same_name_in_two_folders(tmp_path: Path) -> list[Path]:
+    """A broken "main hor 0.frd" in one folder, then a usable one of the same name in another."""
+    broken, usable = tmp_path / "broken", tmp_path / "usable"
+    broken.mkdir()
+    usable.mkdir()
+    (broken / "main hor 0.frd").write_text("not a measurement\n")
+    return [broken / "main hor 0.frd", _write_frd(usable, "main hor 0.frd")]
+
+
+def test_of_two_files_with_one_name_only_the_rejected_one_is_red(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    dialog = _open_dialog(main_window, monkeypatch, _same_name_in_two_folders(tmp_path))
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+
+    first, second = row.file_list.item(0), row.file_list.item(1)
+    assert first.foreground().color() == QColor("red") and " – " in first.text()
+    assert second.foreground().color() != QColor("red") and second.text() == "main hor 0.frd"
+
+    dialog.create_button.click()
+
+    measurement = main_window.snapshots.snapshots.entries_in_list_order()[1]
+    (ref,) = measurement.content.measurement.channel("main").files
+    stored = main_window.snapshots.store.object_path(ref.sha256).read_bytes()
+    assert stored == (tmp_path / "usable" / "main hor 0.frd").read_bytes()
+
+
+def test_an_unreadable_file_is_red_and_left_out_at_create(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    missing = tmp_path / "gone" / "main hor 30.frd"
+    dialog = _open_dialog(main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd"), missing])
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+    assert row.file_list.item(1).text().startswith("main hor 30.frd – can't be read")
+
+    dialog.create_button.click()
+
+    measurement = main_window.snapshots.snapshots.entries_in_list_order()[1]
+    assert [ref.name for ref in measurement.content.measurement.channel("main").files] == ["main hor 0.frd"]
+
+
+def test_a_file_that_can_no_longer_be_read_at_create_is_reported_in_the_pop_up(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    entries = main_window.snapshots.snapshots.entries_in_list_order()
+    vanishing = _write_frd(tmp_path, "main hor 0.frd")
+    dialog = _open_dialog(main_window, monkeypatch, [vanishing])
+    dialog.channel_row("main").add_files_button.click()
+    vanishing.unlink()
+
+    assert not dialog.create()
+
+    assert dialog.error_label.text().startswith("main hor 0.frd can't be read")
+    assert main_window.snapshots.snapshots.entries_in_list_order() == entries
+    assert main_window.measurement_dialog is dialog and dialog.isVisible()
+
+
+def test_the_preview_lists_every_angle_found_per_plane(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    files = [_write_frd(tmp_path, f"main hor {angle}.frd") for angle in (-90, 30, -60, 0, -30, 7.5)]
+    dialog = _open_dialog(main_window, monkeypatch, files)
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+
+    lines = row.preview_label.text().splitlines()
+    assert lines[:2] == ["Horizontal: −90°, −60°, −30°, 0°, +7.5°, +30°", "Vertical: none"]
 
 
 def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_path) -> None:
@@ -240,7 +307,7 @@ def test_edit_opens_the_pop_up_with_the_stored_selection_files_and_preview(main_
     assert row.selected and not dialog.channel_row("tweeter").selected
     assert row.applied() == frozenset(ChannelSetting) - {ChannelSetting.POLARITY}
     assert _file_names(row) == ["main hor 0.frd", "main hor 30.frd", "main ver 0.frd"]
-    assert "Horizontal: 0° … 30° (2 angles)" in row.preview_label.text()
+    assert "Horizontal: 0°, +30°" in row.preview_label.text().splitlines()
 
 
 def _on_axis_db(main_window) -> np.ndarray:
@@ -391,3 +458,61 @@ def test_a_new_project_closes_the_open_pop_up(main_window, monkeypatch, tmp_path
     main_window.new_project()
 
     assert main_window.measurement_dialog is None
+
+
+def test_edit_keeps_a_channel_the_source_no_longer_has_with_its_own_settings(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main"), ChannelConfig("tw", level_db=-2.0)))
+
+    def add_tweeter_without_trim(dialog) -> None:
+        tweeter = dialog.channel_row("tw")
+        monkeypatch.setattr(
+            main_window.file_dialogs, "open_files", lambda *_a, **_k: [_write_frd(tmp_path, "tw hor 0.frd")]
+        )
+        tweeter.add_files_button.click()
+        tweeter.setting_boxes[ChannelSetting.TRIM].setChecked(False)
+
+    measurement = _create_measurement(
+        main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd")], configure=add_tweeter_without_trim
+    )
+    main_window.snapshots.set_channel_configs(
+        measurement.id, (ChannelConfig("main"), ChannelConfig("tw", delay_ms=1.0))
+    )
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main"),))
+
+    dialog = _open_edit(main_window, measurement)
+
+    assert dialog.channel_names() == ("main", "tw")
+    row = dialog.channel_row("tw")
+    assert row.selected and _file_names(row) == ["tw hor 0.frd"]
+    trim = row.setting_boxes[ChannelSetting.TRIM]
+    assert not trim.isEnabled() and not trim.isChecked()
+    assert trim.toolTip() == f"Source '{latest.name}' no longer has channel 'tw'"
+    assert row.setting_boxes[ChannelSetting.DELAY].isEnabled()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main"), ChannelConfig("tw", delay_ms=1.0))
+    assert [ref.name for ref in edited.measurement.channel("tw").files] == ["tw hor 0.frd"]
+
+
+def test_a_setting_changed_in_the_channel_editor_becomes_applied_and_survives_edit(
+    main_window, monkeypatch, tmp_path
+) -> None:
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main", level_db=-3.0),))
+    measurement = _measurement_without_hpf(main_window, monkeypatch, tmp_path)
+    edited_hpf = CrossoverConfig("highpass", "butterworth", 2, 120.0)
+
+    main_window.snapshots.set_channel_configs(measurement.id, (ChannelConfig("main", level_db=-3.0, hpf=edited_hpf),))
+
+    stored = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert stored.measurement.channel("main").applied == frozenset(ChannelSetting)
+    dialog = _open_edit(main_window, measurement)
+    assert dialog.channel_row("main").setting_boxes[ChannelSetting.HPF].isChecked()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main", level_db=-3.0, hpf=edited_hpf),)

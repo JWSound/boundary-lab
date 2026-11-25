@@ -8,6 +8,7 @@ from blab.config import ChannelConfig, RadiatorConfig
 from blab.generators.base import GeneratedGeometry
 from blab.generators.resources import generated_mesh_names as document_mesh_names
 from blab.physical_model import ComponentKind, ExcitationPortKind
+from blab.snapshots.measurement import source_channel_configs
 from blab.ui.dialogs import (
     ChannelConfigDialog,
 )
@@ -126,7 +127,7 @@ class ChannelsMixin:
             normalized = self.preferences.normalized_channel_correction
             voltage_disabled_reason = None
         else:
-            normalized = measurement.content.measurement.flat_target_enabled
+            normalized = measurement.content.measurement.flat_target.enabled
             voltage_disabled_reason = "Voltage plays no role in a Measurement."
         dialog = ChannelConfigDialog(
             self._channel_editor_channels(),
@@ -195,24 +196,12 @@ class ChannelsMixin:
         if main.is_latest:
             # Plus defaults for the radiators' channels: Apply also writes them to the project.
             return channels_for_solver_radiators(tuple(main.content.channel_configs), self.all_radiators())
-        return self._snapshot_channels(main)
+        return source_channel_configs(main)
 
     def _channel_editor_snapshot(self):
         """The Snapshot whose channel settings the editor edits (Main), or None for the project's (= Latest's)."""
         entry = self.snapshots.displayed_entry
         return None if entry is None or entry.is_latest else entry
-
-    def _snapshot_channels(self, entry) -> tuple[ChannelConfig, ...]:
-        """A Snapshot's channel settings plus default settings for any other channel its results have."""
-        channels = list(entry.content.channel_configs)
-        names = {channel.name for channel in channels}
-        live = entry.content.results.get("live_dataset")
-        for result in () if live is None else live.ordered_results():
-            for name in () if result.channel_names is None else (str(value) for value in result.channel_names):
-                if name not in names:
-                    channels.append(ChannelConfig(name=name))
-                    names.add(name)
-        return tuple(channels)
 
     def _apply_snapshot_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
         """Change only the Main Snapshot's channel settings and re-synthesize its curves; inputs stay untouched."""
@@ -243,7 +232,7 @@ class ChannelsMixin:
     def _apply_measurement_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
         """Change the Main Measurement's channel settings and its own flat-target switch; preferences stay."""
         channel_config_changed = channels != tuple(entry.content.channel_configs)
-        normalization_changed = normalize != entry.content.measurement.flat_target_enabled
+        normalization_changed = normalize != entry.content.measurement.flat_target.enabled
         if not (channel_config_changed or normalization_changed):
             self.show_status("Channel config unchanged")
             return
