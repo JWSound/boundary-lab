@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from blab.config import ChannelConfig
 from blab.ui.application_state import OperationPhase
 from blab.ui.snapshots_panel import MAIN_COLUMN, OVERLAY_COLUMN
-from fake_solve import fake_solve
+from fake_solve import fake_solve, open_project
 
 SIX_DB = 20 * np.log10(2.0)
 
@@ -161,9 +161,8 @@ def test_an_opened_project_shows_its_main(main_window, monkeypatch, tmp_path) ->
     assert main_window.project_workflow.save_project_as()
     workflow = main_window.project_workflow
     workflow.new_project()
-    workflow._preparations = None
 
-    workflow.open_recent_project(path)
+    open_project(main_window, path)
 
     main = main_window.snapshots.snapshots.main
     assert main.name == snapshot.name and not main.is_latest

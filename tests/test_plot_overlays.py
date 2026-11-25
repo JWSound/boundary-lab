@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from matplotlib.backend_bases import MouseButton
 from matplotlib.colors import to_hex
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -28,6 +27,7 @@ from blab.ui.group_delay_plot import GroupDelayCanvas
 from blab.ui.max_spl_plot import MaxSplCanvas
 from blab.ui.plot_overlays import OVERLAY_ALPHA, OVERLAY_LINESTYLES, OVERLAY_UNMATCHED_COLOR, PlotOverlay
 from blab.ui.plots import ImpedanceCanvas, OnAxisResponseCanvas, SpinoramaCanvas
+from plot_mouse import press_right, release_right
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -87,7 +87,7 @@ def test_hiding_a_series_in_the_traces_menu_hides_it_for_main_and_every_overlay(
         )
     )
 
-    canvas._series_actions["HF"].setChecked(False)
+    canvas.set_series_visible("HF", False)
 
     main_hf = next(line for line in canvas.axes.get_lines() if line.get_label() == "HF" and line.get_alpha() is None)
     assert not main_hf.get_visible()
@@ -248,19 +248,18 @@ def test_every_traces_menu_hides_a_series_for_main_and_every_overlay(plot_id) ->
         (PlotOverlay("A", "dashed", state(("HF",), 70.0)), PlotOverlay("B", "dotted", state(("LF", "HF"), 60.0)))
     )
 
-    canvas._series_actions["HF"].setChecked(False)
+    canvas.set_series_visible("HF", False)
 
     hidden = [curve for curve in canvas.overlay_curves() if curve.key == "HF"]
     assert {curve.entry for curve in hidden} == {"A", "B"}
     assert not any(curve.visible for curve in hidden)
     assert any(curve.visible for curve in canvas.overlay_curves() if curve.key == "LF")
-    canvas._series_actions["HF"].setChecked(True)
+    canvas.set_series_visible("HF", True)
     assert all(curve.visible for curve in hidden if not curve.phase)
 
 
 def _right_click(canvas, *, press: bool) -> None:
-    event = SimpleNamespace(inaxes=canvas.axes, button=MouseButton.RIGHT, xdata=1000.0, ydata=0.0, dblclick=False)
-    (canvas._on_hold_button_press if press else canvas._on_hold_button_release)(event)
+    (press_right if press else release_right)(canvas)
 
 
 def _main_ydata(canvas) -> list[np.ndarray]:

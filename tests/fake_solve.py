@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from types import SimpleNamespace
 
 import numpy as np
+from PySide6.QtTest import QTest
 
 from blab.live import LiveSolveDataset
 from blab.physical_model import PhysicalSolveKind
@@ -68,3 +70,13 @@ def drop_previous_snapshot(window) -> None:
     for entry in window.snapshots.snapshots.entries_in_list_order():
         if entry.previous:
             window.snapshots.delete(entry.id)
+
+
+def open_project(window, path, *, timeout_s: float = 5.0) -> None:
+    """Open a project the way the File menu does and wait until its background read has been applied."""
+
+    window.project_workflow.open_recent_project(path)
+    deadline = monotonic() + timeout_s
+    while window.preparations.active and monotonic() < deadline:
+        QTest.qWait(10)
+    assert not window.preparations.active

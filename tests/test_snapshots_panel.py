@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QByteArray, Qt
@@ -13,7 +12,7 @@ from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
 from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
 from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN, OVERLAY_COLUMN
-from fake_solve import drop_previous_snapshot, fake_solve
+from fake_solve import drop_previous_snapshot, fake_solve, open_project
 
 
 def test_snapshots_panel_docks_and_toggles_from_the_view_menu(main_window) -> None:
@@ -140,16 +139,10 @@ def _save_as(main_window, monkeypatch, path, include_results=True) -> None:
     assert main_window.project_workflow.save_project_as()
 
 
-def _reopen(main_window, path, *, background=False) -> None:
-    workflow = main_window.project_workflow
-    workflow.new_project()
+def _reopen(main_window, path) -> None:
+    main_window.project_workflow.new_project()
     assert main_window.snapshots_panel.row_names() == []
-    if not background:
-        workflow._preparations = None
-    workflow.open_recent_project(path)
-    deadline = monotonic() + 5
-    while main_window.preparations.active and monotonic() < deadline:
-        QTest.qWait(10)
+    open_project(main_window, path)
     assert main_window.project_session.path == path
 
 
@@ -176,7 +169,7 @@ def test_solve_copy_rename_save_and_reopen_restores_the_list(main_window, monkey
     assert workflow.has_unsaved_project_changes()
     panel.item_for(second.id).setText(NAME_COLUMN, "Wide")
     assert workflow.save_project()
-    _reopen(main_window, path, background=True)
+    _reopen(main_window, path)
 
     snapshots = main_window.snapshots.snapshots
     assert panel.row_names() == names
