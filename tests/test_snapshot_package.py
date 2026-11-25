@@ -182,7 +182,7 @@ def test_unknown_package_versions_are_refused(tmp_path):
     path = tmp_path / "future.blab"
     with ZipFile(path, "w") as archive:
         archive.writestr("project.json", "{}")
-        archive.writestr("manifest.json", json.dumps({"format": "boundary-lab-project", "version": 3}))
+        archive.writestr("manifest.json", json.dumps({"format": "boundary-lab-project", "version": 4}))
     with pytest.raises(ValueError, match="Unsupported Boundary Lab package version"):
         read_package(path)
 
@@ -312,3 +312,107 @@ def test_a_session_given_as_any_mapping_round_trips(tmp_path):
     with ZipFile(path) as archive:
         restored = read_session(archive, lambda name: name)
     assert restored["solved_system"].run_id == "run-2.0"
+
+
+def _measured_list(tmp_path, store):
+    """A list with Latest, a grouped Main Measurement and a Snapshot Overlay; files written from a known basis."""
+    from tests.test_measurement_synthesis import ALL_SETTINGS, NAMES, _frd_files, _source
+
+    from blab.snapshots.measurement import create_measurement
+
+    snapshots = SnapshotList()
+    latest = snapshots.set_latest(SnapshotContent.from_session(None, _session(), (ChannelConfig("main"),)))
+    snapshot = snapshots.add_snapshot(latest.content.copy(), name="Kept")
+    content = create_measurement(
+        _source(),
+        NAMES,
+        _frd_files(tmp_path / "files"),
+        store,
+        applied={"woofer": ALL_SETTINGS, "tweeter": frozenset()},
+        flat_target_enabled=True,
+        flat_target_reference_angle_deg=10.0,
+    )
+    measured = snapshots.add_measurement(content, name="Prototype")
+    snapshots.create_group("Measured", [measured.id])
+    snapshots.set_main(measured.id)
+    snapshots.set_overlay(snapshot.id, True)
+    return snapshots, measured
+
+
+def _manifest_version(path):
+    with ZipFile(path) as archive:
+        return json.loads(archive.read("manifest.json"))["version"]
+
+
+def test_a_measurement_round_trips_through_a_version_3_package_and_its_data_is_recomputed(tmp_path):
+    from tests.test_measurement_synthesis import _options
+    from tests.test_measurement_synthesis import _project as project_measurement
+
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots, measured = _measured_list(tmp_path, store)
+    path = write_package(tmp_path / "measured.blab", payload, True, snapshots=snapshots, store=store)
+    for files in (tmp_path / "files").iterdir():
+        files.unlink()
+
+    loaded = read_project_package(path, store=SnapshotStore(tmp_path / "loaded-store")).snapshots
+
+    assert _manifest_version(path) == 3
+    r_latest, r_measured, r_kept = loaded.entries_in_list_order()
+    assert r_measured.is_measurement and r_measured.name == "Prototype" and r_measured.id == measured.id
+    assert loaded.main is r_measured and loaded.overlays_in_list_order() == (r_kept,)
+    assert loaded.group_of(r_measured.id).name == "Measured"
+    assert r_measured.content.measurement == measured.content.measurement
+    assert r_measured.content.channel_configs == measured.content.channel_configs
+    assert r_measured.content.inputs is None and not r_measured.content.compact
+    before = project_measurement(measured.content, _options())
+    after = project_measurement(r_measured.content, _options())
+    np.testing.assert_allclose(after.isobar.horizontal_db, before.isobar.horizontal_db)
+    np.testing.assert_allclose(after.response.horizontal_spl_db, before.response.horizontal_spl_db)
+
+
+def test_a_project_without_measurements_stays_version_2(tmp_path):
+    _, payload = _project(tmp_path)
+    snapshots = SnapshotList()
+    snapshots.set_latest(SnapshotContent.from_session(None, _session(), (ChannelConfig("main"),)))
+
+    path = write_package(tmp_path / "plain.blab", payload, True, snapshots=snapshots, store=SnapshotStore(tmp_path))
+
+    assert _manifest_version(path) == 2
+
+
+def test_saving_without_results_keeps_measurements_as_version_3(tmp_path):
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots, measured = _measured_list(tmp_path, store)
+
+    path = write_package(tmp_path / "plain.blab", payload, False, snapshots=snapshots, store=store)
+
+    loaded = read_project_package(path, store=SnapshotStore(tmp_path / "loaded")).snapshots
+    assert _manifest_version(path) == 3
+    assert [entry.name for entry in loaded.entries_in_list_order()] == ["Prototype", "Kept"]
+    assert loaded.main.is_measurement
+
+
+def test_existing_callers_can_read_a_version_3_package_without_a_store(tmp_path):
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots, _ = _measured_list(tmp_path, store)
+    path = write_package(tmp_path / "measured.blab", payload, True, snapshots=snapshots, store=store)
+
+    _, include_results, session = read_package(path, with_results=True)
+
+    assert include_results and session["live_dataset"] is not None
+
+
+def test_a_version_2_reader_refuses_a_project_with_measurements(tmp_path, monkeypatch):
+    from blab.project import package
+
+    _, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots, _ = _measured_list(tmp_path, store)
+    path = write_package(tmp_path / "measured.blab", payload, True, snapshots=snapshots, store=store)
+    monkeypatch.setattr(package, "_READABLE_VERSIONS", (1, 2))
+
+    with pytest.raises(ValueError, match="Unsupported Boundary Lab package version"):
+        read_project_package(path, store=SnapshotStore(tmp_path / "loaded"))

@@ -3,6 +3,10 @@
 Version 2 adds ``snapshots.json`` (the Snapshot list), one result session per entry under
 ``snapshots/<n>/results.json`` and the snapshot store's files as ``store/<sha256>``. Version 1 packages
 (``results.json``) load their results as Latest.
+
+Version 3 adds Measurements (ADR 0008): each keeps its source, channel settings and imported files
+(``store/<sha256>``) but no result session; its plot data is recomputed on load. Only projects with at least
+one Measurement are written as version 3, so older builds refuse them instead of dropping Measurements.
 """
 
 from __future__ import annotations
@@ -23,7 +27,8 @@ if TYPE_CHECKING:
 
 PACKAGE_FORMAT = "boundary-lab-project"
 PACKAGE_VERSION = 2
-_READABLE_VERSIONS = (1, 2)
+MEASUREMENT_PACKAGE_VERSION = 3
+_READABLE_VERSIONS = (1, 2, 3)
 _SNAPSHOTS_MEMBER = "snapshots.json"
 _CHANNELS_FIELD = "channel_configs"
 
@@ -62,7 +67,7 @@ def write_package(
     snapshots: SnapshotList | None = None,
     store: SnapshotStore | None = None,
 ):
-    """Write a version-2 package.
+    """Write a version-2 package, or version 3 when the saved Snapshot list holds a Measurement.
 
     With results, ``snapshots`` (a ``SnapshotList`` whose stored inputs live in ``store``) is saved whole;
     without it, ``session`` is saved as Latest with unknown inputs. Without results the Snapshots are still
@@ -76,6 +81,9 @@ def write_package(
         snapshots = _latest_only(session, payload)
     if not include_results and snapshots is not None:
         snapshots = snapshots.without_latest()
+    version = PACKAGE_VERSION
+    if snapshots is not None and any(entry.is_measurement for entry in snapshots.entries_in_list_order()):
+        version = MEASUREMENT_PACKAGE_VERSION
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -100,7 +108,7 @@ def write_package(
             archive.writestr("project.json", json.dumps(project, ensure_ascii=False))
             archive.writestr(
                 "manifest.json",
-                json.dumps({"format": PACKAGE_FORMAT, "version": PACKAGE_VERSION, "include_results": include_results}),
+                json.dumps({"format": PACKAGE_FORMAT, "version": version, "include_results": include_results}),
             )
             if snapshots is not None and (snapshots.entries_in_list_order() or snapshots.compact_new_snapshots):
                 _write_snapshots(archive, snapshots, store, pack)
@@ -122,25 +130,37 @@ def _latest_only(results, payload):
 
 
 def _write_snapshots(archive, snapshots, store, pack):
+    from blab.measurements.model import channel_configs_to_json
     from blab.project.result_io import SESSION_FIELDS, write_session
 
     arrays = {}
     blobs = set()
     members = []
 
+    def write_blob(sha256):
+        if sha256 not in blobs:
+            if store is None:
+                raise ValueError("Saving Snapshot inputs needs their snapshot store.")
+            archive.write(store.object_path(sha256), f"store/{sha256}")
+            blobs.add(sha256)
+
     def encode(entry):
         content = snapshots.saved_content(entry)
+        if content.measurement is not None:
+            # Measurement results are derived from the stored files and recomputed on load.
+            for ref in content.measurement.files:
+                write_blob(ref.sha256)
+            return {
+                "measurement": content.measurement.to_json(),
+                "channel_configs": channel_configs_to_json(content.channel_configs),
+            }
         member = f"snapshots/{len(members)}/results.json"
         members.append(member)
         session = dict(content.results) | {_CHANNELS_FIELD: tuple(content.channel_configs)}
         write_session(archive, session, pack, member=member, names=(*SESSION_FIELDS, _CHANNELS_FIELD), arrays=arrays)
         if content.inputs is not None:
             for stored in content.inputs.files():
-                if stored.sha256 not in blobs:
-                    if store is None:
-                        raise ValueError("Saving Snapshot inputs needs their snapshot store.")
-                    archive.write(store.object_path(stored.sha256), f"store/{stored.sha256}")
-                    blobs.add(stored.sha256)
+                write_blob(stored.sha256)
         inputs = None if content.inputs is None else content.inputs.payload
         return {"compact": content.compact, "inputs": inputs, "results": member}
 
@@ -229,7 +249,26 @@ def _read_snapshots(archive, unpack, store):
     from blab.snapshots import SnapshotContent, SnapshotList
     from blab.snapshots.store import StoredInputs
 
+    def read_stored(sha256, name):
+        """A stored file's bytes; with a store it is added there first (checked against its hash)."""
+        if store is None:
+            return archive.read(f"store/{sha256}")
+        if not store.has(sha256):
+            with archive.open(f"store/{sha256}") as source:
+                store.add_stream(source, name, expected_sha256=sha256)
+        return store.object_path(sha256).read_bytes()
+
+    def decode_measurement(raw):
+        from blab.measurements.model import MeasurementSource, channel_configs_from_json
+        from blab.snapshots.measurement import measurement_content
+
+        measurement = MeasurementSource.from_json(raw["measurement"])
+        channels = channel_configs_from_json(raw.get("channel_configs", []))
+        return measurement_content(measurement, channels, lambda ref: read_stored(ref.sha256, ref.name))
+
     def decode(raw):
+        if "measurement" in raw:
+            return decode_measurement(raw)
         results = read_session(archive, unpack, member=raw["results"], names=(*SESSION_FIELDS, _CHANNELS_FIELD))
         channels = tuple(results.pop(_CHANNELS_FIELD) or ())
         inputs = None
