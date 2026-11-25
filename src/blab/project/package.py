@@ -86,7 +86,7 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
                 "manifest.json",
                 json.dumps({"format": PACKAGE_FORMAT, "version": PACKAGE_VERSION, "include_results": include_results}),
             )
-            if snapshots is not None and snapshots.entries_in_list_order():
+            if snapshots is not None and (snapshots.entries_in_list_order() or snapshots.compact_new_snapshots):
                 _write_snapshots(archive, snapshots, store, pack)
         os.replace(temporary, path)
     finally:
@@ -112,7 +112,7 @@ def _write_snapshots(archive, snapshots, store, pack):
     members = []
 
     def encode(entry):
-        content = entry.content
+        content = snapshots.saved_content(entry)
         member = f"snapshots/{len(members)}/results.json"
         members.append(member)
         session = dict(content.results) | {_CHANNELS_FIELD: tuple(content.channel_configs)}
