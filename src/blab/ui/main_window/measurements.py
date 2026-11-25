@@ -66,6 +66,7 @@ class MeasurementsMixin:
                     read_file=self._read_measurement_file,
                     submit=lambda selection: self._apply_measurement_edit(entry_id, initial.source_id, selection),
                     initial=initial,
+                    confirm_source_change=self._confirm_measurement_source_change,
                     title=f"Edit '{entry.name}'",
                     submit_text="Apply",
                     parent=self,
@@ -145,6 +146,14 @@ class MeasurementsMixin:
             content = self._measurement_from_source(self._measurement_source(selection), selection)
         self.snapshots.replace_measurement(entry_id, content)
         self.show_status(f"Updated '{entry.name}'")
+
+    def _confirm_measurement_source_change(self, source: SnapshotEntry) -> bool:
+        return self.confirm(
+            "Change Measurement Source",
+            f"Copy the channel settings from '{source.name}' again?\n\n"
+            "Channels with the same name keep their files; files of channels that "
+            f"'{source.name}' doesn't have are dropped.",
+        )
 
     def _has_entry(self, entry_id: str) -> bool:
         try:

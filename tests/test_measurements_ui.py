@@ -279,3 +279,46 @@ def test_editing_the_files_of_main_redraws_the_plots_from_the_new_files(main_win
     ]
     assert main_window.snapshots.revision > revision
     np.testing.assert_allclose(_on_axis_db(main_window), before - 10.0, atol=1e-6)
+
+
+def test_changing_the_source_asks_first_then_recopies_settings_and_keeps_same_named_files(
+    main_window, monkeypatch, tmp_path
+) -> None:
+    fake_solve(main_window)
+    snapshots = main_window.snapshots.snapshots
+    main_window.snapshots_panel.copy_button.click()
+    other = main_window.snapshots_panel.current_entry()
+    latest = snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main", level_db=-3.0), ChannelConfig("tw")))
+    main_window.snapshots.set_channel_configs(other.id, (ChannelConfig("main", level_db=-6.0), ChannelConfig("bass")))
+    measurement = _create_measurement(main_window, monkeypatch, _measurement_files(tmp_path)[:3])
+    content = measurement.content
+    questions = []
+
+    def answer(reply):
+        monkeypatch.setattr(main_window, "confirm", lambda title, message: questions.append(message) or reply)
+
+    dialog = _open_edit(main_window, measurement)
+    answer(False)
+    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(other.id))
+    assert len(questions) == 1 and other.name in questions[0]
+    assert dialog.source_combo.currentData() == latest.id
+    assert dialog.channel_names() == ("main", "tw")
+
+    answer(True)
+    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(other.id))
+    assert dialog.channel_names() == ("main", "bass")
+    assert _file_names(dialog.channel_row("main")) == ["main hor 0.frd", "main hor 30.frd", "main ver 0.frd"]
+    assert measurement.content is content
+    dialog.create_button.click()
+
+    edited = snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main", level_db=-6.0),)
+    assert edited.measurement.source_name == other.name
+    assert [ref.name for ref in edited.measurement.channel("main").files] == [
+        "main hor 0.frd",
+        "main hor 30.frd",
+        "main ver 0.frd",
+    ]
+    tooltip = main_window.snapshots_panel.item_for(measurement.id).toolTip(NAME_COLUMN)
+    assert tooltip.startswith(f"Channel settings from '{other.name}'")

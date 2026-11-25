@@ -195,6 +195,7 @@ class MeasurementDialog(QDialog):
         submit: Callable[[MeasurementSelection], None],
         source_id: str | None = None,
         initial: MeasurementSelection | None = None,
+        confirm_source_change: Callable[[SnapshotEntry], bool] | None = None,
         title: str = "Add Measurement Data",
         submit_text: str = "Create",
         parent: QWidget | None = None,
@@ -207,6 +208,7 @@ class MeasurementDialog(QDialog):
         self._pick_files = pick_files
         self._read_file = read_file
         self._submit = submit
+        self._confirm_source_change = confirm_source_change
         self._rows: list[MeasurementChannelRow] = []
         #: The Measurement this pop-up edits (Edit…), or None when it creates one.
         self.edited_entry_id: str | None = None
@@ -248,7 +250,8 @@ class MeasurementDialog(QDialog):
         self._build_rows()
         if initial is not None:
             self._apply(initial)
-        self.source_combo.currentIndexChanged.connect(lambda _index: self._build_rows())
+        self._source_index = self.source_combo.currentIndex()
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
 
     # -- queries ------------------------------------------------------------------
 
@@ -306,6 +309,17 @@ class MeasurementDialog(QDialog):
                 row.add_files(old.files)
             self._channels_layout.insertWidget(len(self._rows), row)
             self._rows.append(row)
+
+    def _on_source_changed(self, index: int) -> None:
+        """Rebuild the channels for the new source, once ``confirm_source_change`` (if any) agrees."""
+        source = self.source
+        if self._confirm_source_change is not None and source is not None and not self._confirm_source_change(source):
+            self.source_combo.blockSignals(True)
+            self.source_combo.setCurrentIndex(self._source_index)
+            self.source_combo.blockSignals(False)
+            return
+        self._source_index = index
+        self._build_rows()
 
     def _apply(self, selection: MeasurementSelection) -> None:
         for row in self._rows:
