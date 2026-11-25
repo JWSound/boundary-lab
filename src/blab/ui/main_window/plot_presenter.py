@@ -340,29 +340,34 @@ class PlotPresenterMixin:
         return self.result_projection_service.prepare(
             self.live_dataset,
             self.displayed_channel_configs(),
-            ProjectionOptions(
-                angle_samples=angle_samples,
-                freq_samples=freq_samples,
-                octave_smoothing=self.preferences.polar_smoothing,
-                horizontal_reference_angle_deg=self.preferences.horizontal_normalization_angle,
-                vertical_reference_angle_deg=self.preferences.vertical_normalization_angle,
-                spin_horizontal_reference_angle_deg=self.preferences.spin_horizontal_reference_angle,
-                spin_vertical_reference_angle_deg=self.preferences.spin_vertical_reference_angle,
-                min_db=self.preferences.spl_min_db,
-                max_db=self.preferences.spl_max_db,
-            ),
+            self._projection_options(angle_samples, freq_samples),
             transducer_motion=self._solve_session().transducer_motion,
             electrical_impedance=self._solve_session().electrical_impedance,
             interface_velocity=self._solve_session().interface_velocity,
             interface_radiation=self._solve_session().interface_radiation,
             acoustic_load_impedance=self._solve_session().acoustic_load_impedance,
-            max_spl_limits=(
-                max_spl_limits_from_payload(self.project.max_spl_limits_by_channel)
-                if self._solve_session().max_spl_requested
-                else None
-            ),
+            max_spl_limits=self._requested_max_spl_limits(),
             voltage_channel_names=self._solve_session().voltage_channel_names,
         )
+
+    def _projection_options(self, angle_samples: int, freq_samples: int) -> ProjectionOptions:
+        return ProjectionOptions(
+            angle_samples=angle_samples,
+            freq_samples=freq_samples,
+            octave_smoothing=self.preferences.polar_smoothing,
+            horizontal_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            vertical_reference_angle_deg=self.preferences.vertical_normalization_angle,
+            spin_horizontal_reference_angle_deg=self.preferences.spin_horizontal_reference_angle,
+            spin_vertical_reference_angle_deg=self.preferences.spin_vertical_reference_angle,
+            min_db=self.preferences.spl_min_db,
+            max_db=self.preferences.spl_max_db,
+        )
+
+    def _requested_max_spl_limits(self):
+        """The project's max-SPL limits while maximum SPL is requested, else ``None``."""
+        if not self._solve_session().max_spl_requested:
+            return None
+        return max_spl_limits_from_payload(self.project.max_spl_limits_by_channel)
 
     def _plot_entry_is_actively_visible(self, entry: PlotEntry) -> bool:
         dock = self.plot_docks.get(entry.plot_id)
@@ -398,6 +403,7 @@ class PlotPresenterMixin:
         if dataset is None:
             return None
 
+        self.refresh_overlays()
         for entry in visible_entries:
             entry.update(dataset)
         return dataset
@@ -609,6 +615,7 @@ class PlotPresenterMixin:
 
     @Slot(bool)
     def set_spherical_spin_enabled(self, _enabled: bool) -> None:
+        self.refresh_overlays()
         dataset = self.prepared_live_dataset()
         if dataset is not None:
             self._update_spinorama_plot(dataset)
