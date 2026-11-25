@@ -19,6 +19,7 @@ from blab.exporting import (
     export_polar_text_files,
 )
 from blab.max_spl import max_spl_limits_from_payload
+from blab.measurements.synthesis import MeasurementDataset
 from blab.plotting import VisualizerConfig
 from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES
 from blab.ui.speaker_package_dialog import SpeakerPackageDialog
@@ -134,6 +135,8 @@ class ExportsMixin:
                 )
             if dataset.polar_angle_deg.size == 0:
                 return False
+            if plot_id == "acoustic_impedance" and isinstance(dataset, MeasurementDataset):
+                return False  # Measured data has no acoustic impedance.
             if plot_id == "group_delay":
                 return dataset.as_group_delay_arrays() is not None
             if plot_id == "max_spl":

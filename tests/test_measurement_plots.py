@@ -189,3 +189,14 @@ def test_observation_planes_stay_empty_for_a_measurement_main(main_window, tmp_p
     assert preview.observation_plane_message == (
         "Main 'Garage' is a Measurement without field data; observation planes need a Full snapshot."
     )
+
+
+def test_plot_data_export_leaves_out_acoustic_impedance_for_a_measurement_main(main_window, tmp_path):
+    fake_solve(main_window)
+    assert main_window.plot_data_is_available("acoustic_impedance")
+    measurement = _measurement(main_window, tmp_path)
+
+    _tick(main_window, measurement, MAIN_COLUMN)
+
+    assert not main_window.plot_data_is_available("acoustic_impedance")
+    assert main_window.plot_data_is_available("on_axis_frequency_response")
