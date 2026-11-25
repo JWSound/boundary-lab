@@ -294,6 +294,23 @@ class SnapshotList:
 
         self.entry(entry_id).content = content
 
+    def without_latest(self) -> SnapshotList:
+        """A new list with the same Snapshots and groups but no Latest (e.g. a project saved without results).
+
+        Main falls back to the first remaining entry when Latest was Main. Entries share their content.
+        """
+
+        raw = self.to_json(lambda entry: entry.content)
+        latest = self.latest
+        if latest is not None:
+            raw["items"] = raw["items"][1:]
+            raw["overlays"] = [entry_id for entry_id in raw["overlays"] if entry_id != latest.id]
+            if raw["main"] == latest.id:
+                remaining = self.entries_in_list_order()[1:]
+                raw["main"] = remaining[0].id if remaining else None
+                raw["overlays"] = [entry_id for entry_id in raw["overlays"] if entry_id != raw["main"]]
+        return SnapshotList.from_json(raw, lambda content: content)
+
     # Persistence
 
     def to_json(self, encode_content: Callable[[SnapshotEntry], Any]) -> dict[str, Any]:
