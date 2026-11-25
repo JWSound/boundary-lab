@@ -10,8 +10,10 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QAction, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QMenu,
     QToolButton,
     QTreeWidget,
@@ -29,6 +31,9 @@ ACTION_COLUMN = 3
 ID_ROLE = Qt.ItemDataRole.UserRole
 OVERLAY_LIMIT_TOOLTIP = f"At most {MAX_OVERLAYS} Overlays"
 NEW_GROUP_NAME = "Group"
+FULL = "Full"
+COMPACT = "Compact"
+COMPACT_TOOLTIP = "Compact: no pressure fields (observation planes need a Full snapshot)"
 
 
 class _SnapshotsTree(QTreeWidget):
@@ -120,10 +125,32 @@ class SnapshotsPanel(QWidget):
         self.ungroup_action = QAction("Ungroup", self)
         self.ungroup_action.setToolTip("Dissolve the group and keep its Snapshots")
         self.ungroup_action.triggered.connect(self._ungroup_current)
+        self.reduce_action = QAction("Reduce to Compact", self)
+        self.reduce_action.setToolTip(
+            "Drop this Snapshot's pressure fields to shrink the project; this can't be undone"
+        )
+        self.reduce_action.triggered.connect(self._reduce_current)
         self.tree.addActions((self.rename_action, self.delete_action))
+
+        self.new_snapshots_combo = QComboBox(self)
+        self.new_snapshots_combo.setObjectName("new_snapshots_combo")
+        self.new_snapshots_combo.addItems((FULL, COMPACT))
+        self.new_snapshots_combo.setToolTip(
+            "How new Snapshots and Latest are saved: Full keeps the pressure fields observation planes need, "
+            "Compact drops them"
+        )
+        self.new_snapshots_combo.currentTextChanged.connect(self._on_new_snapshots_changed)
+        settings = QHBoxLayout()
+        settings.setContentsMargins(4, 2, 4, 2)
+        label = QLabel("New snapshots:", self)
+        label.setBuddy(self.new_snapshots_combo)
+        settings.addWidget(label)
+        settings.addWidget(self.new_snapshots_combo)
+        settings.addStretch(1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(settings)
         layout.addWidget(self.tree)
 
         controller.changed.connect(self.refresh)
@@ -168,7 +195,8 @@ class SnapshotsPanel(QWidget):
         try:
             self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
         except KeyError:
-            return [self.rename_action, self.delete_action, self.new_group_action]
+            actions = [self.rename_action, self.delete_action, self.new_group_action]
+            return [*actions, self.reduce_action] if self.reduce_action.isEnabled() else actions
         return [self.rename_action, self.ungroup_action]
 
     # -- rendering ----------------------------------------------------------
@@ -179,6 +207,7 @@ class SnapshotsPanel(QWidget):
         snapshots = self.controller.snapshots
         self._refreshing = True
         try:
+            self.new_snapshots_combo.setCurrentText(COMPACT if snapshots.compact_new_snapshots else FULL)
             if self._row_ids() == self._list_ids():
                 # Same rows: update them in place, which is safe from inside an item's own signal.
                 for item in self._all_items():
@@ -264,8 +293,10 @@ class SnapshotsPanel(QWidget):
             row.setToolTip(OVERLAY_COLUMN, OVERLAY_LIMIT_TOOLTIP)
         else:
             row.setToolTip(OVERLAY_COLUMN, "Overlay: draw over Main")
-        if entry.is_latest:
-            row.setToolTip(NAME_COLUMN, "Latest: the most recent solve")
+        name_tips = ["Latest: the most recent solve"] if entry.is_latest else []
+        if entry.content.compact:
+            name_tips.append(COMPACT_TOOLTIP)
+        row.setToolTip(NAME_COLUMN, "\n".join(name_tips))
 
     def _group_row(self, group: SnapshotGroup) -> QTreeWidgetItem:
         row = QTreeWidgetItem(["", "", "", ""])
@@ -293,6 +324,7 @@ class SnapshotsPanel(QWidget):
         self.rename_action.setEnabled(group is not None or (entry is not None and not entry.is_latest))
         self.ungroup_action.setEnabled(group is not None)
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
+        self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
 
     # -- user actions ---------------------------------------------------------
 
@@ -315,6 +347,20 @@ class SnapshotsPanel(QWidget):
             self.controller.delete(entry.id)
         except SnapshotRuleError:
             self.refresh()
+
+    def _reduce_current(self) -> None:
+        entry = self.current_entry()
+        if entry is None:
+            return
+        try:
+            self.controller.reduce_to_compact(entry.id)
+        except SnapshotRuleError:
+            pass
+        self.refresh()
+
+    def _on_new_snapshots_changed(self, text: str) -> None:
+        if not self._refreshing:
+            self.controller.set_compact_new_snapshots(text == COMPACT)
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._refreshing:

@@ -104,12 +104,16 @@ class SnapshotList:
 
     Latest is always first and never in a group; new Snapshots go directly below it. Exactly one entry
     is Main once any exists; Main is never an Overlay and can't be deleted; at most four Overlays.
+
+    ``compact_new_snapshots`` is the project's "New snapshots: Full / Compact" choice (Full by default): it
+    compacts every added Snapshot, and Latest when it is saved (Latest stays Full while the project is open).
     """
 
     def __init__(self) -> None:
         self._items: list[Item] = []
         self._main_id: str | None = None
         self._overlay_ids: set[str] = set()
+        self.compact_new_snapshots = False
 
     # Queries
 
@@ -193,6 +197,8 @@ class SnapshotList:
         """Add a Snapshot directly below Latest; the first entry of an empty list becomes Main."""
 
         created_at = created_at or datetime.now()
+        if self.compact_new_snapshots:
+            content = content.compacted()
         entry = SnapshotEntry(
             name or f"Snapshot – {created_at:%Y-%m-%d %H:%M}", SNAPSHOT, created_at, content, previous=previous
         )
@@ -333,6 +339,13 @@ class SnapshotList:
 
         self.entry(entry_id).content = content
 
+    def saved_content(self, entry: SnapshotEntry) -> SnapshotContent:
+        """What a save writes for ``entry``: Latest is compacted there when new Snapshots are Compact."""
+
+        if entry.is_latest and self.compact_new_snapshots:
+            return entry.content.compacted()
+        return entry.content
+
     def without_latest(self) -> SnapshotList:
         """A new list with the same Snapshots and groups but no Latest (e.g. a project saved without results).
 
@@ -382,6 +395,7 @@ class SnapshotList:
             "items": items,
             "main": self._main_id,
             "overlays": [entry.id for entry in self.overlays_in_list_order()],
+            "new_snapshots": "compact" if self.compact_new_snapshots else "full",
         }
 
     @classmethod
@@ -410,6 +424,10 @@ class SnapshotList:
                 snapshots._items.append(entry_from(value))
         snapshots._main_id = raw.get("main")
         snapshots._overlay_ids = set(raw.get("overlays", []))
+        new_snapshots = raw.get("new_snapshots", "full")
+        if new_snapshots not in {"full", "compact"}:
+            raise ValueError(f"Unknown new-Snapshot choice {new_snapshots!r}.")
+        snapshots.compact_new_snapshots = new_snapshots == "compact"
         snapshots._validate()
         return snapshots
 

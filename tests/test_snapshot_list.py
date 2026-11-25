@@ -251,3 +251,38 @@ def test_overlay_line_types_follow_the_unfolded_list_order_after_reordering():
     snapshots.set_overlay(s2.id, True)
     assert snapshots.overlay_line_types() == ((s2, "dashed"), (s1, "dotted"), (s0, "dash-dot"), (s3, "long-dash"))
     assert OVERLAY_LINE_TYPES == ("dashed", "dotted", "dash-dot", "long-dash")
+
+
+def test_new_snapshots_are_full_by_default_and_compact_when_chosen():
+    snapshots = SnapshotList()
+    assert not snapshots.compact_new_snapshots
+    full = snapshots.add_snapshot(content())
+
+    snapshots.compact_new_snapshots = True
+    compact = snapshots.add_snapshot(content())
+    previous = snapshots.add_snapshot(content(), previous=True)
+
+    assert not full.content.compact
+    assert compact.content.compact and previous.content.compact
+
+
+def test_latest_stays_full_in_the_list_until_it_is_saved():
+    snapshots = SnapshotList()
+    snapshots.compact_new_snapshots = True
+    latest = snapshots.set_latest(content())
+
+    assert not latest.content.compact
+    assert snapshots.saved_content(latest).compact
+    assert not latest.content.compact
+
+
+def test_the_new_snapshots_choice_round_trips_and_survives_dropping_latest():
+    snapshots = SnapshotList()
+    snapshots.compact_new_snapshots = True
+    snapshots.set_latest(content())
+
+    restored = SnapshotList.from_json(snapshots.to_json(lambda entry: entry.content), lambda raw: raw)
+
+    assert restored.compact_new_snapshots
+    assert restored.without_latest().compact_new_snapshots
+    assert not SnapshotList.from_json({"items": []}, lambda raw: raw).compact_new_snapshots
