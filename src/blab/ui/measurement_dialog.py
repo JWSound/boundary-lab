@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from blab.config import ChannelConfig
-from blab.measurements.files import MeasurementFile, Plane, RejectedFile, read_measurement_files
+from blab.measurements.files import MeasurementFile, Plane, RejectedFile, parse_measurement_files
 from blab.measurements.model import ChannelSetting
 from blab.measurements.resampling import MeasurementSetError, preview_channel
 from blab.snapshots import SnapshotEntry
@@ -72,8 +72,8 @@ class MeasurementChannelRow(QGroupBox):
         self.name = channel.name
         self._read_file = read_file
         self._files: list[MeasurementFileInput] = []
-        self.usable: tuple[MeasurementFile, ...] = ()
-        self.rejected: tuple[RejectedFile, ...] = ()
+        #: One parse result per file in ``files``, in the same order (files can share a name).
+        self._results: tuple[MeasurementFile | RejectedFile, ...] = ()
         self.setCheckable(True)
         self.setChecked(True)
         self.setToolTip("Untick to leave this channel out of the Measurement, including Sum")
@@ -124,6 +124,14 @@ class MeasurementChannelRow(QGroupBox):
     def files(self) -> tuple[MeasurementFileInput, ...]:
         return tuple(self._files)
 
+    @property
+    def usable(self) -> tuple[MeasurementFile, ...]:
+        return tuple(result for result in self._results if isinstance(result, MeasurementFile))
+
+    @property
+    def rejected(self) -> tuple[RejectedFile, ...]:
+        return tuple(result for result in self._results if isinstance(result, RejectedFile))
+
     def applied(self) -> frozenset[ChannelSetting]:
         return frozenset(setting for setting, box in self.setting_boxes.items() if box.isChecked())
 
@@ -146,27 +154,29 @@ class MeasurementChannelRow(QGroupBox):
         self._reparse()
 
     def _reparse(self) -> None:
-        sources: list[tuple[str, bytes]] = []
-        unreadable: list[RejectedFile] = []
-        for item in self._files:
+        readable: list[tuple[int, str, bytes]] = []
+        results: list[MeasurementFile | RejectedFile | None] = [None] * len(self._files)
+        for index, item in enumerate(self._files):
             name = measurement_file_name(item)
             try:
-                sources.append((name, self._read_file(item)))
+                readable.append((index, name, self._read_file(item)))
             except OSError as error:
-                unreadable.append(RejectedFile(name, f"can't be read ({error.strerror or error})"))
-        usable, rejected = read_measurement_files(sources)
-        self.usable, self.rejected = usable, (*rejected, *unreadable)
+                results[index] = RejectedFile(name, f"can't be read ({error.strerror or error})")
+        parsed = parse_measurement_files((name, data) for _index, name, data in readable)
+        for (index, _name, _data), result in zip(readable, parsed, strict=True):
+            results[index] = result
+        self._results = tuple(results)
         self._update_preview()
 
     def _update_preview(self) -> None:
-        reasons = {file.name: file.reason for file in self.rejected}
         self.file_list.clear()
-        for item in self._files:
+        for item, result in zip(self._files, self._results, strict=True):
             name = measurement_file_name(item)
-            row = QListWidgetItem(name if name not in reasons else f"{name} – {reasons[name]}")
-            if name in reasons:
+            row = QListWidgetItem(name)
+            if isinstance(result, RejectedFile):
+                row.setText(f"{name} – {result.reason}")
                 row.setForeground(QBrush(REJECTED_COLOR))
-                row.setToolTip(f"Not used: {reasons[name]}")
+                row.setToolTip(f"Not used: {result.reason}")
             self.file_list.addItem(row)
         self.remove_files_button.setEnabled(bool(self._files))
         if not self.usable:

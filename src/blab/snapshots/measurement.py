@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from blab.config import ChannelConfig
-from blab.measurements.files import read_measurement_files
+from blab.measurements.files import MeasurementFile, parse_measurement_files
 from blab.measurements.model import (
     ChannelSetting,
     MeasurementChannel,
@@ -199,18 +199,17 @@ def with_flat_target_enabled(content: SnapshotContent, enabled: bool) -> Snapsho
     )
 
 
-def _store_usable_files(paths: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
-    named: list[tuple[MeasurementFileRef | Path, str, bytes]] = []
-    for item in paths:
-        item = item if isinstance(item, MeasurementFileRef) else Path(item)
-        named.append((item, measurement_file_name(item), measurement_file_bytes(item, store)))
-    usable, _rejected = read_measurement_files((name, data) for _, name, data in named)
-    kept = {file.name for file in usable}
+def _store_usable_files(items: Sequence[MeasurementFileInput], store: SnapshotStore) -> tuple[MeasurementFileRef, ...]:
+    """Copy the usable ``items`` into ``store``; a result is matched to its input by position, not name."""
+
+    inputs = [item if isinstance(item, MeasurementFileRef) else Path(item) for item in items]
+    results = parse_measurement_files(
+        (measurement_file_name(item), measurement_file_bytes(item, store)) for item in inputs
+    )
     refs = []
-    for item, name, _data in named:
-        if name not in kept:
+    for item, result in zip(inputs, results, strict=True):
+        if not isinstance(result, MeasurementFile):
             continue
-        kept.discard(name)
         if isinstance(item, MeasurementFileRef):
             refs.append(item)
         else:

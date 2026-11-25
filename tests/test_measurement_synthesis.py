@@ -264,3 +264,26 @@ def test_the_flat_target_switch_can_be_changed_on_the_measurement_itself(tmp_pat
     assert not switched.measurement.flat_target_enabled and content.measurement.flat_target_enabled
     plain = _project(_measure(tmp_path / "off", flat_target=False))
     np.testing.assert_allclose(_project(switched).isobar.horizontal_db, plain.isobar.horizontal_db)
+
+
+def test_of_two_files_with_one_name_the_usable_one_is_kept_even_when_the_rejected_comes_first(tmp_path):
+    rows = "\n".join(f"{f:.3f} 90 0" for f in FREQS)
+    broken, usable = tmp_path / "a" / "woofer hor 0.frd", tmp_path / "b" / "woofer hor 0.frd"
+    broken.parent.mkdir()
+    usable.parent.mkdir()
+    broken.write_text("not a measurement\n")
+    usable.write_text(rows)
+    store = SnapshotStore(tmp_path / "store")
+
+    content = create_measurement(
+        _source(),
+        ["woofer"],
+        {"woofer": [broken, usable]},
+        store,
+        applied={"woofer": ALL_SETTINGS},
+        flat_target_enabled=True,
+        flat_target_reference_angle_deg=0.0,
+    )
+
+    (ref,) = content.measurement.channel("woofer").files
+    assert store.object_path(ref.sha256).read_text() == rows

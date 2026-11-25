@@ -128,6 +128,33 @@ def test_the_preview_lists_angles_per_plane_red_files_and_notes(main_window, mon
     assert "horizontal mirrored from 0…+30°" in preview
 
 
+def _same_name_in_two_folders(tmp_path: Path) -> list[Path]:
+    """A broken "main hor 0.frd" in one folder, then a usable one of the same name in another."""
+    broken, usable = tmp_path / "broken", tmp_path / "usable"
+    broken.mkdir()
+    usable.mkdir()
+    (broken / "main hor 0.frd").write_text("not a measurement\n")
+    return [broken / "main hor 0.frd", _write_frd(usable, "main hor 0.frd")]
+
+
+def test_of_two_files_with_one_name_only_the_rejected_one_is_red(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    dialog = _open_dialog(main_window, monkeypatch, _same_name_in_two_folders(tmp_path))
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+
+    first, second = row.file_list.item(0), row.file_list.item(1)
+    assert first.foreground().color() == QColor("red") and " – " in first.text()
+    assert second.foreground().color() != QColor("red") and second.text() == "main hor 0.frd"
+
+    dialog.create_button.click()
+
+    measurement = main_window.snapshots.snapshots.entries_in_list_order()[1]
+    (ref,) = measurement.content.measurement.channel("main").files
+    stored = main_window.snapshots.store.object_path(ref.sha256).read_bytes()
+    assert stored == (tmp_path / "usable" / "main hor 0.frd").read_bytes()
+
+
 def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_path) -> None:
     fake_solve(main_window)
     entries = main_window.snapshots.snapshots.entries_in_list_order()

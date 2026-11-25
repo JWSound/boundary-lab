@@ -95,16 +95,13 @@ def parse_measurement_text(text: str, name: str) -> tuple[np.ndarray, np.ndarray
     return freqs, values[:, 0].copy(), values[:, 1].copy()
 
 
-def read_measurement_files(
-    sources: Iterable[tuple[str, bytes]],
-) -> tuple[tuple[MeasurementFile, ...], tuple[RejectedFile, ...]]:
-    """Parse named file contents into usable measurements and rejected files.
+def parse_measurement_files(sources: Iterable[tuple[str, bytes]]) -> tuple[MeasurementFile | RejectedFile, ...]:
+    """Parse named file contents into one result per input, in input order: usable or rejected.
 
-    Files keep their input order. Of several files with the same plane and angle, the
-    first is used and the later ones are rejected.
+    Of several files with the same plane and angle, the first is used and the later ones are rejected.
+    Files with the same name stay apart: match a result to its input by position, never by name.
     """
-    files: list[MeasurementFile] = []
-    rejected: list[RejectedFile] = []
+    results: list[MeasurementFile | RejectedFile] = []
     seen: dict[tuple[Plane, float], str] = {}
     for name, data in sources:
         try:
@@ -115,11 +112,24 @@ def read_measurement_files(
                 )
             freq, spl, phase = parse_measurement_text(_decode(data), name)
         except MeasurementFileError as error:
-            rejected.append(RejectedFile(name, str(error)))
+            results.append(RejectedFile(name, str(error)))
             continue
         seen[plane, angle] = name
-        files.append(MeasurementFile(name, plane, angle, freq, spl, phase))
-    return tuple(files), tuple(rejected)
+        results.append(MeasurementFile(name, plane, angle, freq, spl, phase))
+    return tuple(results)
+
+
+def read_measurement_files(
+    sources: Iterable[tuple[str, bytes]],
+) -> tuple[tuple[MeasurementFile, ...], tuple[RejectedFile, ...]]:
+    """Parse named file contents into usable measurements and rejected files, each in input order.
+
+    See :func:`parse_measurement_files`, which keeps one result per input.
+    """
+    results = parse_measurement_files(sources)
+    usable = tuple(result for result in results if isinstance(result, MeasurementFile))
+    rejected = tuple(result for result in results if isinstance(result, RejectedFile))
+    return usable, rejected
 
 
 def _decode(data: bytes) -> str:
