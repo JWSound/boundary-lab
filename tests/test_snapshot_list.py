@@ -286,3 +286,75 @@ def test_the_new_snapshots_choice_round_trips_and_survives_dropping_latest():
     assert restored.compact_new_snapshots
     assert restored.without_latest().compact_new_snapshots
     assert not SnapshotList.from_json({"items": []}, lambda raw: raw).compact_new_snapshots
+
+
+# Previous snapshot (a finished solve)
+
+LATER = datetime(2026, 11, 25, 15, 45)
+
+
+def test_finished_solve_turns_old_latest_into_previous_overlay_1_below_new_latest():
+    snapshots = SnapshotList()
+    old = snapshots.set_latest(content(), created_at=WHEN)
+    kept = snapshots.add_snapshot(content(), name="kept")
+    old_content = old.content
+
+    latest = snapshots.finish_solve(content(), created_at=LATER)
+
+    first, previous, rest = snapshots.entries_in_list_order()
+    assert (first, rest) == (latest, kept)
+    assert snapshots.main is latest
+    assert previous.name == "Previous – 2026-11-25 14:30"
+    assert previous.previous and not previous.is_latest
+    assert previous.content is old_content
+    assert snapshots.overlays_in_list_order() == (previous,)
+
+
+def test_next_solve_replaces_an_untouched_previous_snapshot():
+    snapshots = SnapshotList()
+    snapshots.set_latest(content(), created_at=WHEN)
+    snapshots.finish_solve(content(), created_at=LATER)
+    latest = snapshots.finish_solve(content())
+
+    first, previous = snapshots.entries_in_list_order()
+    assert first is latest
+    assert previous.name == "Previous – 2026-11-25 15:45"
+    assert snapshots.overlays_in_list_order() == (previous,)
+
+
+def test_next_solve_keeps_a_renamed_grouped_or_main_previous_snapshot():
+    snapshots = SnapshotList()
+    snapshots.set_latest(content())
+    renamed = snapshots.finish_solve(content()) and snapshots.entries_in_list_order()[1]
+    snapshots.rename(renamed.id, "good one")
+    grouped = snapshots.finish_solve(content()) and snapshots.entries_in_list_order()[1]
+    group = snapshots.create_group("G", [grouped.id])
+    made_main = snapshots.finish_solve(content()) and snapshots.entries_in_list_order()[1]
+    snapshots.set_main(made_main.id)
+
+    latest = snapshots.finish_solve(content())
+
+    entries = snapshots.entries_in_list_order()
+    assert entries[0] is latest
+    assert entries[1].previous
+    assert {renamed, grouped, made_main} <= set(entries)
+    assert group.members == (grouped,)
+
+
+def test_new_previous_snapshot_displaces_the_last_of_four_overlays_in_list_order():
+    snapshots, (_latest, *ticked) = _list_with_snapshots(4)
+    for entry in reversed(ticked):
+        snapshots.set_overlay(entry.id, True)
+
+    snapshots.finish_solve(content())
+
+    previous = snapshots.entries_in_list_order()[1]
+    assert snapshots.overlays_in_list_order() == (previous, *ticked[:3])
+    assert not snapshots.is_overlay(ticked[3].id)
+
+
+def test_first_solve_makes_no_previous_snapshot():
+    snapshots = SnapshotList()
+    latest = snapshots.finish_solve(content())
+    assert snapshots.entries_in_list_order() == (latest,)
+    assert snapshots.overlays_in_list_order() == ()

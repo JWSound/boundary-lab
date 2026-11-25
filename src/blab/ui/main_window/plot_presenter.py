@@ -145,129 +145,6 @@ class PlotPresenterMixin:
             return
         canvas.set_axis_limits(dialog.limits())
 
-    def apply_last_completed_comparison(self) -> None:
-        dataset = self.solve_session.last_completed_visualization
-        if dataset is None:
-            for entry in self.plot_entries:
-                entry.widget.clear_comparison_plot()
-            return
-        isobar = dataset.isobar
-        options = {
-            "shading": FINAL_ISOBAR_SHADING,
-            "contour_step_db": self.preferences.isobar_contour_step_db,
-        }
-        if isobar is None:
-            self.horizontal_plot.clear_comparison_plot()
-            self.vertical_plot.clear_comparison_plot()
-        else:
-            for canvas, plane in ((self.horizontal_plot, "horizontal_db"), (self.vertical_plot, "vertical_db")):
-                basis = isobar.channel_basis
-                selected = (
-                    isobar
-                    if basis is None
-                    else isobar.select_channels(
-                        frozenset(name for name in basis.names if canvas.is_series_visible(name))
-                    )
-                )
-                if selected is None:
-                    canvas.clear_comparison_plot()
-                else:
-                    canvas.set_comparison_plot(
-                        selected.freq_hz,
-                        selected.angle_deg,
-                        getattr(selected, plane),
-                        selected.clip_min_db,
-                        selected.clip_max_db,
-                        **options,
-                    )
-
-        impedance = dataset.impedance
-        if impedance is None:
-            self.impedance_plot.clear_comparison_plot()
-        else:
-            self.impedance_plot.set_comparison_plot(
-                impedance.freq_hz,
-                impedance.radiator_names,
-                impedance.real,
-                impedance.imaginary,
-            )
-
-        for name in ("real_input_power", "interface_velocity", "interface_radiation"):
-            canvas = getattr(self, f"{name}_plot")
-            data = getattr(dataset, name)
-            if data is None:
-                canvas.clear_comparison_plot()
-            else:
-                canvas.set_comparison_plot(data.freq_hz, data.trace_names, data.values)
-        electrical_impedance = dataset.electrical_impedance
-        if electrical_impedance is None:
-            self.electrical_impedance_plot.clear_comparison_plot()
-        else:
-            self.electrical_impedance_plot.set_comparison_plot(
-                electrical_impedance.freq_hz,
-                electrical_impedance.channel_names,
-                electrical_impedance.magnitude_ohm,
-                electrical_impedance.phase_deg,
-            )
-        response = dataset.response
-        if response is None:
-            self.on_axis_plot.clear_comparison_plot()
-        else:
-            self.on_axis_plot.set_comparison_plot(
-                response.freq_hz,
-                response.angle_deg,
-                response.horizontal_spl_db,
-                response.channel_on_axis_names,
-                response.channel_on_axis_spl_db,
-                response.on_axis_phase_deg,
-                response.channel_on_axis_phase_deg,
-            )
-
-        group_delay = dataset.group_delay
-        if group_delay is None:
-            self.group_delay_plot.clear_comparison_plot()
-        else:
-            self.group_delay_plot.set_comparison_plot(
-                group_delay.freq_hz,
-                group_delay.trace_names,
-                group_delay.group_delay_ms,
-            )
-        if dataset.excursion is None:
-            self.excursion_plot.clear_comparison_plot()
-        else:
-            self.excursion_plot.set_comparison_plot(
-                dataset.excursion.freq_hz,
-                dataset.excursion.transducer_names,
-                dataset.excursion.excursion_mm,
-            )
-        if dataset.max_spl is None:
-            self.max_spl_plot.clear_comparison_plot()
-        else:
-            self.max_spl_plot.set_comparison_plot(
-                dataset.max_spl.freq_hz,
-                dataset.max_spl.channel_names,
-                dataset.max_spl.spl_db,
-            )
-        if response is None:
-            self.spinorama_plot.clear_comparison_plot()
-        else:
-            if dataset.spinorama_planes is None:
-                self.spinorama_plot.set_comparison_plot(
-                    response.freq_hz,
-                    response.angle_deg,
-                    response.horizontal_spl_db,
-                    response.vertical_spl_db,
-                    horizontal_reference_angle_deg=response.spin_horizontal_reference_angle_deg,
-                    vertical_reference_angle_deg=response.spin_vertical_reference_angle_deg,
-                )
-            else:
-                self.spinorama_plot.set_comparison_curves(self._spinorama_curves_for_projection(dataset))
-
-    def clear_comparison_history(self) -> None:
-        self._solve_session().forget_comparison()
-        for entry in self.plot_entries:
-            entry.widget.clear_comparison_plot()
-
     def visible_isobar_plots(self) -> tuple[IsobarCanvas, ...]:
         plots: list[IsobarCanvas] = []
         horizontal_dock = self.plot_docks.get("horizontal_isobar")
@@ -410,7 +287,6 @@ class PlotPresenterMixin:
 
     def refresh_polar_channel_selection(self) -> None:
         self.refresh_plots(active_only=True)
-        self.apply_last_completed_comparison()
         self.refresh_contour_controls()
 
     def _selected_isobar(
@@ -619,8 +495,3 @@ class PlotPresenterMixin:
         dataset = self.prepared_live_dataset()
         if dataset is not None:
             self._update_spinorama_plot(dataset)
-        comparison = self.solve_session.last_completed_visualization
-        if comparison is None:
-            self.spinorama_plot.clear_comparison_plot()
-        else:
-            self.spinorama_plot.set_comparison_curves(self._spinorama_curves_for_projection(comparison))

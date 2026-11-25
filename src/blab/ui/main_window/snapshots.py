@@ -80,12 +80,15 @@ class SnapshotsController(QObject):
         )
 
     def finish_solve(self, session: Any) -> SnapshotEntry | None:
-        """Make the finished solve Latest (and Main), with the inputs recorded at its start."""
+        """Make the finished solve Latest (and Main), with the inputs recorded at its start.
+
+        The old Latest stays as the Previous snapshot, ticked as Overlay 1.
+        """
         pending, self._pending = self._pending, None
         if pending is None:
             return None
         inputs, channels = pending
-        entry = self._snapshots.set_latest(SnapshotContent.from_session(inputs, session, channels, store=self.store))
+        entry = self._snapshots.finish_solve(SnapshotContent.from_session(inputs, session, channels, store=self.store))
         self.changed.emit()
         return entry
 

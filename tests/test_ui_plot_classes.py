@@ -350,34 +350,24 @@ def test_isobar_canvas_has_click_drag_crosshair_readout() -> None:
     assert "_grid_bracket(log_freqs, log_freq)" in isobar_block
 
 
-def test_isobar_canvas_has_hold_right_button_previous_solve_comparison() -> None:
+def test_right_click_hold_replaces_the_previous_solve_comparison() -> None:
     plot_source = source_text("ui", "plots.py")
-    main_source = main_window_source()
-    state_source = source_text("ui", "application_state.py")
-    isobar_block = plot_source[plot_source.index("class IsobarCanvas") : plot_source.index("class ImpedanceCanvas")]
+    sources = (plot_source, main_window_source(), source_text("ui", "application_state.py"))
     interaction_block = plot_source[
         plot_source.index("class InteractivePlotCanvas") : plot_source.index("class IsobarCanvas")
     ]
 
-    assert "self._comparison_plot" in interaction_block
-    assert "def set_comparison_plot(" in isobar_block
-    assert "def clear_comparison_plot(" in interaction_block
     assert "event.button != MouseButton.RIGHT" in interaction_block
-    assert 'f"{self.title} - Previous Solve"' in interaction_block
-    assert "self._apply_plot_state(self._comparison_plot)" in interaction_block
-    assert "self._apply_plot_state(restore_plot)" in interaction_block
-    assert "self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)" in interaction_block
+    assert 'f"{self.title} – {entry_name}"' in interaction_block
     assert 'self.mpl_connect("figure_leave_event", self._on_figure_leave)' in interaction_block
-    assert "self.solve_session.last_completed_visualization" in main_source
-    assert "refreshed_dataset.snapshot()" in main_source
-    assert "self._plots.apply_last_completed_comparison()" in main_source
-    assert "self.impedance_plot.set_comparison_plot(" in main_source
-    assert "self.electrical_impedance_plot.set_comparison_plot(" in main_source
-    assert "self.on_axis_plot.set_comparison_plot(" in main_source
-    assert "self.group_delay_plot.set_comparison_plot(" in main_source
-    assert "self.spinorama_plot.set_comparison_plot(" in main_source
-    assert "SolveInvalidationReason.NEW_PROJECT" in state_source
-    assert "clear_comparison_history=True" in state_source
+    for removed in (
+        "last_completed_visualization",
+        "apply_last_completed_comparison",
+        "set_comparison_plot",
+        "clear_comparison_history",
+        "Previous Solve",
+    ):
+        assert not any(removed in source for source in sources), removed
 
 
 def test_geometry_generation_uses_registry_worker_and_delayed_stop_button() -> None:

@@ -129,6 +129,7 @@ class DockTitleBar(QFrame):
         layout.setSpacing(4)
         label = QLabel(title)
         label.setObjectName("dockTitleBarLabel")
+        self.label = label
         for action in tool_actions:
             button = QToolButton()
             button.setAutoRaise(True)
@@ -157,6 +158,10 @@ class DockTitleBar(QFrame):
         for button in self.tool_buttons:
             layout.addWidget(button)
         layout.addWidget(close_button)
+
+    def set_title(self, title: str) -> None:
+        """Show another title, e.g. "<plot> – <entry>" while a plot shows an entry other than Main."""
+        self.label.setText(title)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
         # QDockWidget lays out using sizeHint(), not setFixedHeight(); override both.

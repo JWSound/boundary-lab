@@ -22,7 +22,7 @@ from blab.ui.plots import (
 
 
 class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
-    """Shared streaming, comparison, and trace-filter behavior for scalar curves."""
+    """Shared streaming, Overlay hold, and trace-filter behavior for scalar curves."""
 
     def __init__(self, title: str, ylabel: str, unit: str, *, signed: bool = False) -> None:
         self._ylabel = ylabel
@@ -66,7 +66,7 @@ class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -83,14 +83,6 @@ class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
 
     def _format_crosshair_y(self, value: float) -> str:
         return f"{value:.3g} {self._unit}"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        transducer_names: np.ndarray,
-        excursion_mm: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, transducer_names, excursion_mm))
 
     @staticmethod
     def _normalized_plot_state(

@@ -312,6 +312,7 @@ class ViewBuilderMixin:
                 tool_actions=tuple(tool_actions),
             )
             self.plot_docks[entry.plot_id] = dock
+            entry.widget.displayed_title_changed.connect(dock.titleBarWidget().set_title)
             self.workspace.addDockWidget(Qt.RightDockWidgetArea, dock)
             if previous_plot_dock is None:
                 self.workspace.splitDockWidget(self.preview_dock, dock, Qt.Horizontal)

@@ -186,6 +186,28 @@ class SnapshotList:
         self._main_id = entry.id
         return entry
 
+    def finish_solve(self, content: SnapshotContent, *, created_at: datetime | None = None) -> SnapshotEntry:
+        """Make a finished solve Latest and Main, keeping the old Latest as the Previous snapshot.
+
+        The Previous snapshot goes directly below Latest and becomes Overlay 1; when four Overlays are
+        already ticked, the last one in list order loses its tick. An untouched earlier Previous snapshot
+        is replaced; one that was renamed, grouped or made Main stays.
+        """
+
+        old = self.latest
+        latest = self.set_latest(content, created_at=created_at)
+        if old is None:
+            return latest
+        for entry in self.entries_in_list_order():
+            if entry.previous and entry.id != self._main_id:
+                self.delete(entry.id)
+        name = f"Previous – {old.created_at:%Y-%m-%d %H:%M}"
+        previous = self.add_snapshot(old.content, name=name, created_at=old.created_at, previous=True)
+        if not self.can_add_overlay():
+            self._overlay_ids.discard(self.overlays_in_list_order()[-1].id)
+        self.set_overlay(previous.id, True)
+        return latest
+
     def add_snapshot(
         self,
         content: SnapshotContent,

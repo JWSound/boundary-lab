@@ -13,7 +13,7 @@ from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
 from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
 from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN, OVERLAY_COLUMN
-from fake_solve import fake_solve
+from fake_solve import drop_previous_snapshot, fake_solve
 
 
 def test_snapshots_panel_docks_and_toggles_from_the_view_menu(main_window) -> None:
@@ -162,6 +162,7 @@ def test_solve_copy_rename_save_and_reopen_restores_the_list(main_window, monkey
     first = panel.current_entry()
     panel.item_for(first.id).setText(NAME_COLUMN, "Narrow")
     fake_solve(main_window, scale=2.0)
+    drop_previous_snapshot(main_window)
     panel.copy_button.click()
     second = panel.current_entry()
     panel.item_for(second.id).setText(NAME_COLUMN, "Wide")

@@ -35,9 +35,7 @@ def test_invalidation_policy_keeps_destructive_rapid_iteration_behavior() -> Non
     unknown = solve_invalidation_policy("future_change")
 
     assert normal.clear_solve_results is True
-    assert normal.clear_comparison_history is False
     assert project_load.clear_solve_results is True
-    assert project_load.clear_comparison_history is True
     assert unknown.clear_solve_results is True
 
 
