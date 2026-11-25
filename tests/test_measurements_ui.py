@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from PySide6.QtGui import QColor
+
+from blab.config import ChannelConfig, CrossoverConfig
+from blab.measurements.model import ChannelSetting
 from blab.snapshots import EntryKind
 from fake_solve import fake_solve
 
@@ -70,3 +74,77 @@ def test_create_lists_a_measurement_below_latest_and_keeps_main_and_overlays(mai
     assert snapshots.main is latest
     assert snapshots.overlays_in_list_order() == ()
     assert main_window.snapshots.revision > revision
+
+
+def test_deselected_channels_and_settings_reach_the_measurement(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    snapshots = main_window.snapshots.snapshots
+    crossover = CrossoverConfig("highpass", "linkwitz_riley", 4, 80.0)
+    main = ChannelConfig("main", level_db=-3.0, polarity=-1, delay_ms=0.5, hpf=crossover, lpf=crossover)
+    main_window.snapshots.set_channel_configs(snapshots.latest.id, (main, ChannelConfig("tweeter")))
+
+    dialog = _open_dialog(main_window, monkeypatch, _measurement_files(tmp_path))
+    assert dialog.channel_names() == ("main", "tweeter")
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+    row.setting_boxes[ChannelSetting.HPF].setChecked(False)
+    row.setting_boxes[ChannelSetting.POLARITY].setChecked(False)
+    tweeter = dialog.channel_row("tweeter")
+    monkeypatch.setattr(
+        main_window.file_dialogs, "open_files", lambda *_a, **_k: [_write_frd(tmp_path, "tw hor 0.frd")]
+    )
+    tweeter.add_files_button.click()
+    tweeter.setChecked(False)
+    dialog.create_button.click()
+
+    content = snapshots.entries_in_list_order()[1].content
+    assert content.channel_configs == (ChannelConfig("main", level_db=-3.0, polarity=1, delay_ms=0.5, lpf=crossover),)
+    (channel,) = content.measurement.channels
+    assert channel.name == "main"
+    assert channel.applied == {ChannelSetting.LPF, ChannelSetting.TRIM, ChannelSetting.DELAY}
+
+
+def test_the_preview_lists_angles_per_plane_red_files_and_notes(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    dialog = _open_dialog(main_window, monkeypatch, _measurement_files(tmp_path))
+    row = dialog.channel_row("main")
+    row.add_files_button.click()
+
+    files = [row.file_list.item(index) for index in range(row.file_list.count())]
+    assert [item.text().split(" – ")[0] for item in files] == [
+        "main hor 0.frd",
+        "main hor 30.frd",
+        "main ver 0.frd",
+        "junk.frd",
+    ]
+    red = [item for item in files if item.foreground().color() == QColor("red")]
+    assert [item.text() for item in red] == ["junk.frd – no plane token (hor, ver, h or v) in the file name"]
+    preview = row.preview_label.text()
+    assert "Horizontal: 0° … 30° (2 angles)" in preview
+    assert "Vertical: 0° (1 angle)" in preview
+    assert "horizontal mirrored from 0…+30°" in preview
+
+
+def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_path) -> None:
+    fake_solve(main_window)
+    entries = main_window.snapshots.snapshots.entries_in_list_order()
+    dialog = _open_dialog(main_window, monkeypatch, [_write_frd(tmp_path, "junk.frd")])
+    row = dialog.channel_row("main")
+
+    dialog.create_button.click()
+    assert dialog.error_label.text() == "No selected channel has a usable measurement file."
+
+    row.add_files_button.click()
+    assert row.status_label.text() == "No usable files – channel left out"
+    dialog.create_button.click()
+    assert dialog.error_label.text() == "No selected channel has a usable measurement file."
+
+    monkeypatch.setattr(
+        main_window.file_dialogs, "open_files", lambda *_a, **_k: [_write_frd(tmp_path, "main hor 30.frd")]
+    )
+    row.add_files_button.click()
+    dialog.create_button.click()
+    assert "0°" in dialog.error_label.text()
+
+    assert main_window.snapshots.snapshots.entries_in_list_order() == entries
+    assert main_window.measurement_dialog is dialog and dialog.isVisible()
