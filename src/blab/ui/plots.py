@@ -26,6 +26,7 @@ from blab.plot_style import (
     MINOR_GRID_LINE_ALPHA,
     PLOT_TICK_SIZE,
     PLOT_TITLE_PAD,
+    SECONDARY_LINE_WIDTH,
     apply_audio_frequency_axis,
     apply_compact_plot_text,
 )
@@ -1550,7 +1551,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
             self._lines = []
             for name in series_labels:
                 (real_line,) = self.axes.plot([], [], linewidth=1.5, label=f"{name} Z real")
-                (imag_line,) = self.axes.plot([], [], linewidth=1.5, linestyle="--", label=f"{name} Z imag")
+                (imag_line,) = self.axes.plot([], [], linewidth=SECONDARY_LINE_WIDTH, label=f"{name} Z imag")
                 self._lines.extend((real_line, imag_line))
             self._series_labels = series_labels
             for label in series_labels:
@@ -1876,8 +1877,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
                     self._phase_lines[label] = self.phase_axes.plot(
                         [],
                         [],
-                        linewidth=1.2,
-                        linestyle=":",
+                        linewidth=SECONDARY_LINE_WIDTH,
                         color=color,
                     )[0]
                     self._series_visibility.setdefault(label, True)
@@ -2147,8 +2147,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
                 name: self.di_axes.plot(
                     [],
                     [],
-                    linewidth=1.2,
-                    linestyle="--",
+                    linewidth=SECONDARY_LINE_WIDTH,
                     label=name,
                     color=colors.get(name),
                 )[0]
