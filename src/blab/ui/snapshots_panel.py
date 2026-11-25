@@ -1,0 +1,279 @@
+"""Snapshots panel: Latest, Snapshots and Snapshot groups with Main and Overlay checkboxes.
+
+The panel only renders a :class:`~blab.ui.main_window.snapshots.SnapshotsController`'s list and
+forwards user actions to it; it rebuilds itself whenever the controller emits ``changed``.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QMenu,
+    QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from blab.snapshots import MAX_OVERLAYS, SnapshotEntry, SnapshotGroup, SnapshotRuleError
+
+NAME_COLUMN = 0
+MAIN_COLUMN = 1
+OVERLAY_COLUMN = 2
+ACTION_COLUMN = 3
+ID_ROLE = Qt.ItemDataRole.UserRole
+OVERLAY_LIMIT_TOOLTIP = f"At most {MAX_OVERLAYS} Overlays"
+
+
+class SnapshotsPanel(QWidget):
+    """Tree of the Snapshot list: name (inline rename), Main, Overlay and Latest's copy button."""
+
+    def __init__(self, controller, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.controller = controller
+        self._refreshing = False
+        # One button for the panel's lifetime: rebuilding the rows must not delete it while its click runs.
+        self._copy_button = QToolButton(self)
+        self._copy_button.setText("Copy")
+        self._copy_button.setToolTip("Copy Latest into a new Snapshot")
+        self._copy_button.setAccessibleName("Copy Latest")
+        self._copy_button.clicked.connect(self._copy_latest)
+        self._copy_button.hide()
+
+        self.tree = QTreeWidget(self)
+        self.tree.setObjectName("snapshots_tree")
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels(["Name", "Main", "Overlay", ""])
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
+        for column in (MAIN_COLUMN, OVERLAY_COLUMN, ACTION_COLUMN):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tree.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+            | QAbstractItemView.EditTrigger.SelectedClicked
+        )
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.currentItemChanged.connect(lambda *_: self._update_actions())
+
+        self.rename_action = QAction("Rename", self)
+        self.rename_action.setShortcut(QKeySequence(Qt.Key.Key_F2))
+        self.rename_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.rename_action.triggered.connect(self._rename_current)
+        self.delete_action = QAction("Delete", self)
+        self.delete_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
+        self.delete_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.delete_action.triggered.connect(self._delete_current)
+        self.tree.addActions((self.rename_action, self.delete_action))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.tree)
+
+        controller.changed.connect(self.refresh)
+        self.refresh()
+
+    # -- queries ------------------------------------------------------------
+
+    @property
+    def copy_button(self) -> QToolButton | None:
+        """Latest's copy button, or None while there is no Latest."""
+        return self._copy_button if self.controller.snapshots.latest is not None else None
+
+    def item_for(self, item_id: str) -> QTreeWidgetItem | None:
+        """The row of an entry or group id."""
+        for item in self._all_items():
+            if item.data(NAME_COLUMN, ID_ROLE) == item_id:
+                return item
+        return None
+
+    def row_names(self) -> list[str]:
+        """Names of every row in display order (group members after their group)."""
+        return [item.text(NAME_COLUMN) for item in self._all_items()]
+
+    def current_entry(self) -> SnapshotEntry | None:
+        item = self.tree.currentItem()
+        item_id = None if item is None else item.data(NAME_COLUMN, ID_ROLE)
+        try:
+            return None if item_id is None else self.controller.snapshots.entry(item_id)
+        except KeyError:
+            return None
+
+    # -- rendering ----------------------------------------------------------
+
+    def refresh(self) -> None:
+        current = self.tree.currentItem()
+        current_id = None if current is None else current.data(NAME_COLUMN, ID_ROLE)
+        snapshots = self.controller.snapshots
+        self._refreshing = True
+        try:
+            if self._row_ids() == self._list_ids():
+                # Same rows: update them in place, which is safe from inside an item's own signal.
+                for item in self._all_items():
+                    self._update_row(item)
+                return
+            self._copy_button.hide()
+            self._copy_button.setParent(self)
+            self.tree.clear()
+            for item in snapshots.items():
+                if isinstance(item, SnapshotGroup):
+                    group_row = self._group_row(item)
+                    self.tree.addTopLevelItem(group_row)
+                    for member in item.members:
+                        group_row.addChild(self._entry_row(member))
+                    group_row.setExpanded(not item.folded)
+                else:
+                    self.tree.addTopLevelItem(self._entry_row(item))
+            latest = snapshots.latest
+            if latest is not None:
+                holder = QWidget()
+                holder_layout = QHBoxLayout(holder)
+                holder_layout.setContentsMargins(0, 0, 0, 0)
+                holder_layout.addWidget(self._copy_button)
+                self._copy_button.show()
+                self.tree.setItemWidget(self.item_for(latest.id), ACTION_COLUMN, holder)
+            restored = None if current_id is None else self.item_for(current_id)
+            if restored is not None:
+                self.tree.setCurrentItem(restored)
+        finally:
+            self._refreshing = False
+            self._update_actions()
+
+    def _row_ids(self) -> list:
+        return [item.data(NAME_COLUMN, ID_ROLE) for item in self._all_items()]
+
+    def _list_ids(self) -> list:
+        ids = []
+        for item in self.controller.snapshots.items():
+            ids.append(item.id)
+            if isinstance(item, SnapshotGroup):
+                ids.extend(member.id for member in item.members)
+        return ids
+
+    def _entry_row(self, entry: SnapshotEntry) -> QTreeWidgetItem:
+        row = QTreeWidgetItem(["", "", "", ""])
+        row.setData(NAME_COLUMN, ID_ROLE, entry.id)
+        self._update_row(row)
+        return row
+
+    def _update_row(self, row: QTreeWidgetItem) -> None:
+        snapshots = self.controller.snapshots
+        item_id = row.data(NAME_COLUMN, ID_ROLE)
+        try:
+            entry = snapshots.entry(item_id)
+        except KeyError:
+            group = snapshots.group(item_id)
+            row.setText(NAME_COLUMN, group.name)
+            row.setExpanded(not group.folded)
+            return
+        row.setText(NAME_COLUMN, entry.name)
+        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        if not entry.is_latest:
+            flags |= Qt.ItemFlag.ItemIsEditable
+        if self._overlay_tick_allowed(entry):
+            flags |= Qt.ItemFlag.ItemIsUserCheckable
+        row.setFlags(flags)
+        is_main = snapshots.main is entry
+        is_overlay = snapshots.is_overlay(entry.id)
+        row.setCheckState(MAIN_COLUMN, Qt.CheckState.Checked if is_main else Qt.CheckState.Unchecked)
+        row.setCheckState(OVERLAY_COLUMN, Qt.CheckState.Checked if is_overlay else Qt.CheckState.Unchecked)
+        # Main is display-only until Main can drive the plots (see _on_main_ticked); Overlay follows the rules.
+        row.setToolTip(MAIN_COLUMN, "Main: the entry the plots show")
+        if is_main:
+            row.setToolTip(OVERLAY_COLUMN, "Main can't be an Overlay")
+        elif not is_overlay and not snapshots.can_add_overlay():
+            row.setToolTip(OVERLAY_COLUMN, OVERLAY_LIMIT_TOOLTIP)
+        else:
+            row.setToolTip(OVERLAY_COLUMN, "Overlay: draw over Main")
+        if entry.is_latest:
+            row.setToolTip(NAME_COLUMN, "Latest: the most recent solve")
+
+    def _group_row(self, group: SnapshotGroup) -> QTreeWidgetItem:
+        row = QTreeWidgetItem([group.name, "", "", ""])
+        row.setData(NAME_COLUMN, ID_ROLE, group.id)
+        row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        return row
+
+    def _all_items(self):
+        for index in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(index)
+            yield top
+            for child in range(top.childCount()):
+                yield top.child(child)
+
+    def _overlay_tick_allowed(self, entry: SnapshotEntry) -> bool:
+        snapshots = self.controller.snapshots
+        if snapshots.main is entry:
+            return False
+        return snapshots.is_overlay(entry.id) or snapshots.can_add_overlay()
+
+    def _update_actions(self) -> None:
+        entry = self.current_entry()
+        main = self.controller.snapshots.main
+        self.rename_action.setEnabled(entry is not None and not entry.is_latest)
+        self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
+
+    # -- user actions ---------------------------------------------------------
+
+    def _copy_latest(self) -> None:
+        entry = self.controller.copy_latest()
+        item = self.item_for(entry.id)
+        if item is not None:
+            self.tree.setCurrentItem(item)
+
+    def _rename_current(self) -> None:
+        item = self.tree.currentItem()
+        if item is not None and item.flags() & Qt.ItemFlag.ItemIsEditable:
+            self.tree.editItem(item, NAME_COLUMN)
+
+    def _delete_current(self) -> None:
+        entry = self.current_entry()
+        if entry is None:
+            return
+        try:
+            self.controller.delete(entry.id)
+        except SnapshotRuleError:
+            self.refresh()
+
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._refreshing:
+            return
+        entry_id = item.data(NAME_COLUMN, ID_ROLE)
+        try:
+            if column == NAME_COLUMN:
+                self.controller.rename(entry_id, item.text(NAME_COLUMN))
+            elif column == OVERLAY_COLUMN:
+                self.controller.set_overlay(entry_id, item.checkState(OVERLAY_COLUMN) == Qt.CheckState.Checked)
+            elif column == MAIN_COLUMN:
+                self._on_main_ticked(entry_id, item.checkState(MAIN_COLUMN) == Qt.CheckState.Checked)
+            else:
+                return
+        except (SnapshotRuleError, KeyError):
+            pass
+        # Re-render so a refused or empty edit shows the list's state again (a no-op edit emits nothing).
+        self.refresh()
+
+    def _on_main_ticked(self, entry_id: str, checked: bool) -> None:
+        """Main follows Latest until Main can drive the plots; the refresh after this reverts the tick.
+
+        (Qt's user-checkable flag is per row, so the Main box is clickable whenever the Overlay box is.)
+        """
+
+    def _show_context_menu(self, position: QPoint) -> None:
+        item = self.tree.itemAt(position)
+        if item is None:
+            return
+        self.tree.setCurrentItem(item)
+        menu = QMenu(self)
+        menu.addAction(self.rename_action)
+        menu.addAction(self.delete_action)
+        menu.exec(self.tree.viewport().mapToGlobal(position))

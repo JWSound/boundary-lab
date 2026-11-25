@@ -64,6 +64,7 @@ from blab.ui.main_window.preferences import PreferencesMixin
 from blab.ui.main_window.project_session import ProjectSession
 from blab.ui.main_window.project_workflow import ProjectWorkflowController
 from blab.ui.main_window.radiators import RadiatorsMixin
+from blab.ui.main_window.snapshots import SnapshotsController
 from blab.ui.main_window.solve_session import SolveSession
 from blab.ui.main_window.solve_workflow import SolveWorkflowController
 from blab.ui.main_window.state_sync import StateSyncMixin
@@ -99,6 +100,7 @@ from blab.ui.settings import (
     project_preferences_from_gui,
     settings_int,
 )
+from blab.ui.snapshots_panel import SnapshotsPanel
 
 
 class MainWindow(
@@ -302,6 +304,7 @@ class MainWindow(
         self._apply_theme()
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
+        self.snapshots = SnapshotsController(self, project_payload=lambda: self.project_workflow.project_payload())
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
@@ -313,6 +316,7 @@ class MainWindow(
             geometry_controller=self.geometry_controller,
             solve_controller=self.solve_controller,
             preparations=self.preparations,
+            snapshots=self.snapshots,
         )
         self.solve_workflow.mesh_state_changed.connect(self.mesh_state_changed)
         self.geometry_workflow = GeometryWorkflowController(
@@ -339,6 +343,7 @@ class MainWindow(
             forget_recent=lambda path: self._remove_recent_project(path),
             activities=self.activities,
             preparations=self.preparations,
+            snapshots=self.snapshots,
         )
         self.project_workflow.project_state_changed.connect(self.project_state_changed)
         self.project_workflow.solve_results_invalidated.connect(self.solve_results_invalidated)
@@ -380,6 +385,7 @@ class MainWindow(
         from blab.ui.mesh_preview import MeshPreview
 
         self.preview = MeshPreview()
+        self.snapshots_panel = SnapshotsPanel(self.snapshots)
         self._apply_field_preferences()
         self.observation_plane_controller = ObservationPlaneController(
             self,

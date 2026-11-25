@@ -49,7 +49,8 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
     """Write a version-2 package.
 
     With results, ``snapshots`` (a ``SnapshotList`` whose stored inputs live in ``store``) is saved whole;
-    without it, ``session`` is saved as Latest with unknown inputs.
+    without it, ``session`` is saved as Latest with unknown inputs. Without results the Snapshots are still
+    saved and only Latest is dropped.
     """
 
     project = copy.deepcopy(payload)
@@ -57,6 +58,8 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
     path.parent.mkdir(parents=True, exist_ok=True)
     if include_results and snapshots is None and session is not None:
         snapshots = _latest_only(session, payload, inputs=None)
+    if not include_results and snapshots is not None:
+        snapshots = snapshots.without_latest()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -83,7 +86,7 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
                 "manifest.json",
                 json.dumps({"format": PACKAGE_FORMAT, "version": PACKAGE_VERSION, "include_results": include_results}),
             )
-            if include_results and snapshots is not None:
+            if snapshots is not None and snapshots.entries_in_list_order():
                 _write_snapshots(archive, snapshots, store, pack)
         os.replace(temporary, path)
     finally:

@@ -187,3 +187,29 @@ def test_a_copied_entry_resynthesizes_channels_independently():
     copied.results["live_dataset"].set_channel_synthesis((ChannelConfig("main", level_db=-6.0),))
     assert original.results["live_dataset"].channel_configs == (ChannelConfig("main"),)
     assert copied.compacted().compact and copied.compacted().compacted().compact
+
+
+def test_saving_without_results_keeps_the_snapshots_and_drops_only_latest(tmp_path):
+    mesh, payload = _project(tmp_path)
+    store = SnapshotStore(tmp_path / "store")
+    snapshots = SnapshotList()
+    latest = snapshots.set_latest(
+        SnapshotContent.from_session(store.capture_inputs(payload), _session(1.0), (ChannelConfig("main"),))
+    )
+    kept = snapshots.add_snapshot(latest.content.copy(), name="Kept")
+    other = snapshots.add_snapshot(latest.content.copy(), name="Other")
+    snapshots.set_overlay(kept.id, True)
+    path = tmp_path / "lean.blab"
+
+    write_package(path, payload, False, snapshots=snapshots, store=store)
+
+    loaded = read_project_package(path, store=SnapshotStore(tmp_path / "loaded"))
+    assert not loaded.include_results
+    restored = loaded.snapshots
+    assert [entry.name for entry in restored.entries_in_list_order()] == ["Other", "Kept"]
+    assert restored.latest is None
+    assert restored.main.name == "Other"
+    assert [entry.name for entry in restored.overlays_in_list_order()] == ["Kept"]
+    assert read_package(path, with_results=True)[2] is None
+    # The caller's list is untouched.
+    assert snapshots.latest is latest and snapshots.main is latest and snapshots.entry(other.id) is other
