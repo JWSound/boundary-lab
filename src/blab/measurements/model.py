@@ -1,4 +1,4 @@
-"""What a Measurement keeps: its source, flat-target settings and per-channel imported files (ADR 0008)."""
+"""What a Measurement keeps (its record): source name, flat-target settings and per-channel imported files (ADR 0008)."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class MeasurementChannel:
 
 
 @dataclass(frozen=True)
-class MeasurementSource:
+class MeasurementRecord:
     """A Measurement's own data: source name, flat-target settings and selected channels in source order.
 
     The flat-target switch and reference angle are copied from the source at creation; projection uses them
@@ -57,10 +57,10 @@ class MeasurementSource:
     def channel(self, name: str) -> MeasurementChannel | None:
         return next((channel for channel in self.channels if channel.name == name), None)
 
-    def with_flat_target_enabled(self, enabled: bool) -> MeasurementSource:
+    def with_flat_target_enabled(self, enabled: bool) -> MeasurementRecord:
         return replace(self, flat_target_enabled=bool(enabled))
 
-    def with_channel_edits(self, before: Iterable[ChannelConfig], after: Iterable[ChannelConfig]) -> MeasurementSource:
+    def with_channel_edits(self, before: Iterable[ChannelConfig], after: Iterable[ChannelConfig]) -> MeasurementRecord:
         """Mark each setting that changed from ``before`` to ``after`` as applied, so Edit… keeps it."""
 
         old = {channel.name: channel for channel in before}
@@ -91,7 +91,7 @@ class MeasurementSource:
         }
 
     @classmethod
-    def from_json(cls, raw: dict[str, Any]) -> MeasurementSource:
+    def from_json(cls, raw: dict[str, Any]) -> MeasurementRecord:
         return cls(
             str(raw["source_name"]),
             bool(raw["flat_target_enabled"]),

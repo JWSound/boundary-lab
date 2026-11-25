@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Any
 
 from blab.config import ChannelConfig
-from blab.measurements.model import MeasurementSource
+from blab.measurements.model import MeasurementRecord
 from blab.snapshots.results import compact_results, copy_results, session_results, store_compiled_meshes
 from blab.snapshots.store import SnapshotStore, StoredInputs
 
@@ -53,7 +53,7 @@ class SnapshotContent:
     channel_configs: tuple[ChannelConfig, ...]
     results: dict[str, Any]
     compact: bool = False
-    measurement: MeasurementSource | None = None
+    measurement: MeasurementRecord | None = None
 
     @classmethod
     def from_session(

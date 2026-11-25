@@ -13,7 +13,7 @@ from blab.measurements.model import (
     ChannelSetting,
     MeasurementChannel,
     MeasurementFileRef,
-    MeasurementSource,
+    MeasurementRecord,
     neutralized,
     with_settings_from,
 )
@@ -156,14 +156,14 @@ def _new_content(
         )
         for channel in configs
     )
-    measurement = MeasurementSource(
+    measurement = MeasurementRecord(
         source_name, bool(flat_target_enabled), float(flat_target_reference_angle_deg), measured_channels
     )
     return measurement_content(measurement, configs, lambda ref: store.object_path(ref.sha256).read_bytes())
 
 
 def measurement_content(
-    measurement: MeasurementSource,
+    measurement: MeasurementRecord,
     channel_configs: Sequence[ChannelConfig],
     read: Callable[[MeasurementFileRef], bytes],
 ) -> SnapshotContent:

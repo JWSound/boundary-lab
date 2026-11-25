@@ -259,10 +259,10 @@ def _read_snapshots(archive, unpack, store):
         return store.object_path(sha256).read_bytes()
 
     def decode_measurement(raw):
-        from blab.measurements.model import MeasurementSource, channel_configs_from_json
+        from blab.measurements.model import MeasurementRecord, channel_configs_from_json
         from blab.snapshots.measurement import measurement_content
 
-        measurement = MeasurementSource.from_json(raw["measurement"])
+        measurement = MeasurementRecord.from_json(raw["measurement"])
         channels = channel_configs_from_json(raw.get("channel_configs", []))
         return measurement_content(measurement, channels, lambda ref: read_stored(ref.sha256, ref.name))
 

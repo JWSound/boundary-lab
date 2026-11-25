@@ -18,7 +18,7 @@ import numpy as np
 from blab.config import ChannelConfig
 from blab.live import LiveSolveDataset
 from blab.measurements.files import Plane, read_measurement_files
-from blab.measurements.model import MeasurementFileRef, MeasurementSource
+from blab.measurements.model import MeasurementFileRef, MeasurementRecord
 from blab.measurements.resampling import MeasurementSet, PlaneNote, resample_channels
 from blab.solvers.base import FrequencyResult
 
@@ -83,7 +83,7 @@ def measurement_dataset(
 
 
 def build_measurement_dataset(
-    source: MeasurementSource,
+    source: MeasurementRecord,
     channel_configs: tuple[ChannelConfig, ...],
     read: Callable[[MeasurementFileRef], bytes],
 ) -> MeasurementDataset:
