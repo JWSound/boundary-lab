@@ -57,7 +57,7 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if include_results and snapshots is None and session is not None:
-        snapshots = _latest_only(session, payload, inputs=None)
+        snapshots = _latest_only(session, payload)
     if not include_results and snapshots is not None:
         snapshots = snapshots.without_latest()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -94,13 +94,14 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
     return path
 
 
-def _latest_only(results, payload, *, inputs):
+def _latest_only(results, payload):
+    """A list holding only ``results`` as Latest, with unknown inputs (results saved without Snapshots)."""
     from blab.channel_synthesis import channel_configs_from_payload
     from blab.snapshots import SnapshotContent, SnapshotList
 
     snapshots = SnapshotList()
     channels = channel_configs_from_payload(payload.get("channel_config_by_name"))
-    snapshots.set_latest(SnapshotContent.from_session(inputs, results, channels))
+    snapshots.set_latest(SnapshotContent.from_session(None, results, channels))
     return snapshots
 
 
@@ -146,7 +147,7 @@ def read_package(path, *, with_results=False, asset_parent=None):
 def read_project_package(path, *, store, asset_parent=None) -> ProjectPackage:
     """Read a package with its Snapshot list; stored inputs are added to ``store``.
 
-    A version-1 package's results become Latest, with the package's own inputs captured as its inputs.
+    A version-1 package's results become Latest with unknown inputs (``None``): it can't restore them.
     """
 
     package = _read(path, asset_parent=asset_parent, with_results=True, store=store)
@@ -199,8 +200,8 @@ def _read(path, *, asset_parent, with_results, store):
                 elif "results.json" in names:
                     from blab.project.result_io import read_session
 
-                    inputs = store.capture_inputs(payload) if store is not None else None
-                    snapshots = _latest_only(read_session(archive, unpack), payload, inputs=inputs)
+                    # The package's files may have changed since that solve: its inputs are unknown.
+                    snapshots = _latest_only(read_session(archive, unpack), payload)
             return ProjectPackage(payload, manifest["include_results"], snapshots)
     except Exception:
         shutil.rmtree(root)
