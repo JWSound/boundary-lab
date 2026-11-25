@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor
 from blab.config import ChannelConfig, CrossoverConfig
 from blab.measurements.model import ChannelSetting
 from blab.snapshots import EntryKind
+from blab.ui.snapshots_panel import NAME_COLUMN
 from fake_solve import fake_solve
 
 NO_ENTRIES_TOOLTIP = "Solve first or open a project with results"
@@ -148,3 +149,25 @@ def test_create_is_refused_without_usable_data(main_window, monkeypatch, tmp_pat
 
     assert main_window.snapshots.snapshots.entries_in_list_order() == entries
     assert main_window.measurement_dialog is dialog and dialog.isVisible()
+
+
+def test_a_measurement_row_has_an_icon_its_source_tooltip_and_no_solve_actions(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    dialog = _open_dialog(main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd")])
+    dialog.channel_row("main").add_files_button.click()
+    dialog.create_button.click()
+
+    panel = main_window.snapshots_panel
+    measurement = main_window.snapshots.snapshots.entries_in_list_order()[1]
+    row = panel.item_for(measurement.id)
+    assert not row.icon(NAME_COLUMN).isNull()
+    assert panel.item_for(latest.id).icon(NAME_COLUMN).isNull()
+    assert (
+        row.toolTip(NAME_COLUMN) == f"Channel settings from '{latest.name}'\nmain: vertical substituted by horizontal"
+    )
+
+    panel.tree.setCurrentItem(row)
+    actions = panel.context_menu_actions(row)
+    assert panel.reduce_action not in actions and panel.restore_action not in actions
+    assert not panel.reduce_action.isEnabled()
