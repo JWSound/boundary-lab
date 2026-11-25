@@ -339,7 +339,7 @@ class PlotPresenterMixin:
             freq_samples = live_plot_freq_samples(self.preferences.live_plot_quality)
         return self.result_projection_service.prepare(
             self.live_dataset,
-            self.channel_configs(),
+            self.displayed_channel_configs(),
             ProjectionOptions(
                 angle_samples=angle_samples,
                 freq_samples=freq_samples,

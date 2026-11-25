@@ -34,6 +34,10 @@ class ChannelsMixin:
 
     def _save_channel_config(self, channels: tuple[ChannelConfig, ...]) -> None:
         self.project.channel_config_by_name = channel_config_payload(channels)
+        # The project's channel settings are Latest's: the next solve and Latest stay in step.
+        latest = self.snapshots.snapshots.latest
+        if latest is not None:
+            self.snapshots.set_channel_configs(latest.id, channels)
 
     def channel_configs(self) -> tuple[ChannelConfig, ...]:
         return channel_configs_from_payload(self.project.channel_config_by_name)
@@ -117,8 +121,9 @@ class ChannelsMixin:
             self.channel_config_dialog.activateWindow()
             return
 
+        snapshot = self._channel_editor_snapshot()
         dialog = ChannelConfigDialog(
-            self._channel_configs_for_current_radiators(),
+            self._channel_configs_for_current_radiators() if snapshot is None else self._snapshot_channels(snapshot),
             self,
             normalized_channel_correction=self.preferences.normalized_channel_correction,
             prescribed_velocity_channel_names=self.prescribed_velocity_channel_names(),
@@ -133,6 +138,10 @@ class ChannelsMixin:
     @Slot(object, bool)
     def _apply_channel_config(self, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
         channels = tuple(channels)
+        snapshot = self._channel_editor_snapshot()
+        if snapshot is not None:
+            self._apply_snapshot_channel_config(snapshot, channels, normalize)
+            return
         channel_config_changed = channels != self.channel_configs()
         valid_names = {channel.name for channel in channels}
         fallback = channels[0].name
@@ -166,6 +175,46 @@ class ChannelsMixin:
         else:
             self.solve_results_invalidated.emit("channel_config_changed")
             self.show_status(f"Channel config updated: {len(channels)} channels")
+
+    def _channel_editor_snapshot(self):
+        """The Snapshot whose channel settings the editor edits (Main), or None for the project's (= Latest's)."""
+        entry = self.snapshots.displayed_entry
+        return None if entry is None or entry.is_latest else entry
+
+    def _snapshot_channels(self, entry) -> tuple[ChannelConfig, ...]:
+        """A Snapshot's channel settings plus default settings for any other channel its results have."""
+        channels = list(entry.content.channel_configs)
+        names = {channel.name for channel in channels}
+        live = entry.content.results.get("live_dataset")
+        for result in () if live is None else live.ordered_results():
+            for name in () if result.channel_names is None else (str(value) for value in result.channel_names):
+                if name not in names:
+                    channels.append(ChannelConfig(name=name))
+                    names.add(name)
+        return tuple(channels)
+
+    def _apply_snapshot_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
+        """Change only the Main Snapshot's channel settings and re-synthesize its curves; inputs stay untouched."""
+        channel_config_changed = channels != tuple(entry.content.channel_configs)
+        normalization_changed = normalize != self.preferences.normalized_channel_correction
+        if not (channel_config_changed or normalization_changed):
+            self.show_status("Channel config unchanged")
+            return
+        if normalization_changed:
+            self._update_project_preferences(normalized_channel_correction=normalize)
+        if channel_config_changed:
+            self.snapshots.set_channel_configs(entry.id, channels)
+        live = self.live_dataset
+        if live is not None and live.supports_channel_resynthesis:
+            live.set_channel_synthesis(
+                channels,
+                flat_target_enabled=normalize,
+                flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            )
+            self._refresh_channel_responses()
+            self.show_status(f"Channel config of '{entry.name}' updated: {len(channels)} channels; plots resynthesized")
+        else:
+            self.show_status(f"Channel config of '{entry.name}' updated: {len(channels)} channels")
 
     def _refresh_channel_responses(self) -> None:
         self.refresh_plots()

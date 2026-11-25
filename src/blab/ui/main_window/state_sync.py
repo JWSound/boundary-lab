@@ -9,6 +9,11 @@ from PySide6.QtWidgets import (
 
 from blab.ui.application_state import OperationPhase, solve_invalidation_policy
 
+#: Invalidations after which the plots stay empty instead of showing Main again: a new or opened project
+#: (the list is replaced; opening shows Main afterwards), and channel settings Latest can't be
+#: re-synthesized to.
+_RESULTS_FOLLOW_INPUTS = frozenset({"new_project", "project_loaded", "channel_config_changed"})
+
 
 class StateSyncMixin:
     """Cross-cutting state signals and the solve-invalidation confirmation flow.
@@ -90,6 +95,9 @@ class StateSyncMixin:
         if policy.clear_solve_results:
             self.clear_plots()
             self.set_max_spl_available(bool(self.max_spl_channel_names()))
+            if reason not in _RESULTS_FOLLOW_INPUTS:
+                # Changed inputs don't touch Latest or the Snapshots: the plots keep showing Main.
+                self._display_main()
         if policy.clear_comparison_history:
             self.clear_comparison_history()
 

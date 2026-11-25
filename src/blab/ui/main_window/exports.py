@@ -162,7 +162,7 @@ class ExportsMixin:
         if dataset is None:
             raise ValueError("No solved plot data is available.")
         dataset.set_channel_synthesis(
-            self.channel_configs(),
+            self.displayed_channel_configs(),
             flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
         )
         entry = next(item for item in self.plot_entries if item.plot_id == plot_id)

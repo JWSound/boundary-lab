@@ -156,6 +156,9 @@ class SolveSnapshots(Protocol):
     def discard_solve(self) -> None:
         """Forget a cancelled, failed or incomplete solve; the list is unchanged."""
 
+    def show_main(self) -> None:
+        """Redraw the result views from Main (after a solve that left no new Latest)."""
+
 
 @runtime_checkable
 class GeometryInputs(Protocol):

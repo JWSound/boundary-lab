@@ -423,12 +423,11 @@ class ProjectWorkflowController(QObject):
                     self._snapshots.reset(*(snapshots or ()))
                     snapshots = None
                     self._saved_snapshots_revision = self._snapshots.revision
-                current = results.get("solved_system") if results else None
-                self._saved_run_id = current.run_id if current else None
                 if results is not None:
                     for key, value in results.items():
                         setattr(self._solve_session, key, value)
                     self._view.restored_project_results()
+                self._saved_run_id = self._current_run_id()
                 self._session.path = path
                 self._remember_recent(path)
                 self.mark_project_clean()
@@ -603,10 +602,10 @@ class ProjectWorkflowController(QObject):
 
 
 def _read_package_with_snapshots(path: Path):
-    """Read a package into a new snapshot store: ``(payload, include_results, latest_results, (list, store))``.
+    """Read a package into a new snapshot store: ``(payload, include_results, main_results, (list, store))``.
 
-    The store is owned by the caller from here on; the session results are Latest's (an own copy, since
-    plotting re-synthesizes the live dataset).
+    The store is owned by the caller from here on; the session results are Main's, which the plots show (an
+    own copy, since plotting re-synthesizes the live dataset).
     """
     from blab.project.package import read_project_package
     from blab.snapshots import SnapshotStore
@@ -618,8 +617,8 @@ def _read_package_with_snapshots(path: Path):
     except Exception:
         store.close()
         raise
-    latest = package.snapshots.latest
-    results = copy_results(latest.content.results) if latest is not None else None
+    main = package.snapshots.main
+    results = copy_results(main.content.results) if main is not None else None
     return package.payload, package.include_results, results, (package.snapshots, store)
 
 

@@ -129,7 +129,9 @@ def test_overlay_ticks_follow_the_list_rules(main_window) -> None:
 
     assert main_window.snapshots.snapshots.overlays_in_list_order() == entries[1:5]
     last = panel.item_for(entries[5].id)
-    assert not last.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    last.setCheckState(OVERLAY_COLUMN, Qt.CheckState.Checked)
+    assert last.checkState(OVERLAY_COLUMN) == Qt.CheckState.Unchecked
+    assert main_window.snapshots.snapshots.overlays_in_list_order() == entries[1:5]
     assert last.toolTip(OVERLAY_COLUMN) == "At most 4 Overlays"
 
 
@@ -198,21 +200,11 @@ def test_saving_without_results_keeps_the_snapshots_and_drops_latest(main_window
     _reopen(main_window, path)
 
     assert panel.row_names() == ["Keeper"]
-    assert main_window.snapshots.snapshots.main.name == "Keeper"
-    assert main_window.solve_session.solved_system is None
+    keeper = main_window.snapshots.snapshots.main
+    assert keeper.name == "Keeper"
+    # The plots show Main, which is the remaining Snapshot.
+    assert main_window.solve_session.solved_system.run_id == keeper.content.results["solved_system"].run_id
     assert not main_window.project_workflow.has_unsaved_project_changes()
-
-
-def test_main_stays_on_latest_in_the_panel(main_window) -> None:
-    panel = main_window.snapshots_panel
-    fake_solve(main_window)
-    panel.copy_button.click()
-    copy = panel.current_entry()
-
-    panel.item_for(copy.id).setCheckState(MAIN_COLUMN, Qt.CheckState.Checked)
-
-    assert main_window.snapshots.snapshots.main.is_latest
-    assert panel.item_for(copy.id).checkState(MAIN_COLUMN) == Qt.CheckState.Unchecked
 
 
 def test_new_snapshots_are_full_by_default_and_the_choice_is_saved(main_window, monkeypatch, tmp_path) -> None:

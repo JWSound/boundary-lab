@@ -278,14 +278,15 @@ class SnapshotsPanel(QWidget):
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if not entry.is_latest:
             flags |= Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled
-        if self._overlay_tick_allowed(entry):
+        is_main = snapshots.main is entry
+        # Qt's user-checkable flag is per row: every row but Main's can be ticked Main, so its Overlay box is
+        # clickable too; a refused Overlay tick (Overlay cap) is reverted by the refresh in _on_item_changed.
+        if not is_main:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
         row.setFlags(flags)
-        is_main = snapshots.main is entry
         is_overlay = snapshots.is_overlay(entry.id)
         row.setCheckState(MAIN_COLUMN, Qt.CheckState.Checked if is_main else Qt.CheckState.Unchecked)
         row.setCheckState(OVERLAY_COLUMN, Qt.CheckState.Checked if is_overlay else Qt.CheckState.Unchecked)
-        # Main is display-only until Main can drive the plots (see _on_main_ticked); Overlay follows the rules.
         row.setToolTip(MAIN_COLUMN, "Main: the entry the plots show")
         if is_main:
             row.setToolTip(OVERLAY_COLUMN, "Main can't be an Overlay")
@@ -310,12 +311,6 @@ class SnapshotsPanel(QWidget):
             yield top
             for child in range(top.childCount()):
                 yield top.child(child)
-
-    def _overlay_tick_allowed(self, entry: SnapshotEntry) -> bool:
-        snapshots = self.controller.snapshots
-        if snapshots.main is entry:
-            return False
-        return snapshots.is_overlay(entry.id) or snapshots.can_add_overlay()
 
     def _update_actions(self) -> None:
         entry = self.current_entry()
@@ -417,10 +412,9 @@ class SnapshotsPanel(QWidget):
         return True
 
     def _on_main_ticked(self, entry_id: str, checked: bool) -> None:
-        """Main follows Latest until Main can drive the plots; the refresh after this reverts the tick.
-
-        (Qt's user-checkable flag is per row, so the Main box is clickable whenever the Overlay box is.)
-        """
+        """Ticking makes the entry Main; Main can't be unticked (the refresh after this restores the tick)."""
+        if checked:
+            self.controller.set_main(entry_id)
 
     def _show_context_menu(self, position: QPoint) -> None:
         item = self.tree.itemAt(position)
