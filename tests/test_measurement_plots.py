@@ -243,3 +243,21 @@ def test_the_channel_editor_edits_a_measurement_main_with_voltage_disabled(main_
     _tick(main_window, entry, MAIN_COLUMN)
     assert not main_window.live_dataset.flat_target_normalization_enabled
     np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)
+
+
+def test_max_spl_config_is_disabled_while_a_measurement_is_main(main_window, monkeypatch, tmp_path):
+    monkeypatch.setattr(main_window, "max_spl_channel_names", lambda: ("main",))
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    action = main_window.max_spl_plot.calculate_action
+    solve_tooltip = action.toolTip()
+
+    _tick(main_window, measurement, MAIN_COLUMN)
+
+    assert not action.isEnabled()
+    assert action.toolTip() == "Measurement 'Garage' has no maximum SPL data; make a solve Main to configure it"
+    main_window.set_max_spl_available(True)
+    assert not action.isEnabled()
+
+    _tick(main_window, main_window.snapshots.snapshots.latest, MAIN_COLUMN)
+    assert action.isEnabled() and action.toolTip() == solve_tooltip

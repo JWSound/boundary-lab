@@ -33,6 +33,7 @@ from blab.ui.main_window.workflow_view import (
 from blab.ui.main_window_widgets import (
     DockTitleBar,
 )
+from blab.ui.max_spl_plot import CALCULATE_TOOLTIP
 
 
 def _framed_dock_content(widget: QWidget) -> QFrame:
@@ -538,7 +539,15 @@ class ViewBuilderMixin:
             action.setEnabled(available and self.selected_plot_data_is_available(plot_id))
 
     def set_max_spl_available(self, available: bool) -> None:
-        self.max_spl_plot.calculate_action.setEnabled(available)
+        """Offer maximum-SPL configuration; never while a Measurement is Main, which has no data for it."""
+        action = self.max_spl_plot.calculate_action
+        measurement = self.displayed_measurement()
+        if measurement is not None:
+            action.setEnabled(False)
+            action.setToolTip(f"{self.missing_main_data_message('max_spl')}; make a solve Main to configure it")
+            return
+        action.setEnabled(available)
+        action.setToolTip(CALCULATE_TOOLTIP)
 
     def set_max_spl_export_available(self, available: bool) -> None:
         action = self.export_plot_actions.get("max_spl")
