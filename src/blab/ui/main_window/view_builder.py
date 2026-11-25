@@ -144,6 +144,7 @@ class ViewBuilderMixin:
         for dock_id, title in (
             ("editor", "Generator"),
             ("preview", "Mesh Preview Panel"),
+            ("snapshots", "Snapshots"),
         ):
             action = QAction(title, self)
             action.setCheckable(True)
@@ -217,6 +218,13 @@ class ViewBuilderMixin:
         dock.setTitleBarWidget(DockTitleBar(title, dock, tool_actions=tool_actions))
         return dock
 
+    def _place_snapshots_dock(self) -> None:
+        """Default place of the Snapshots panel: below the Generator, which layouts saved before it lack."""
+        self.snapshots_dock.setFloating(False)
+        self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.snapshots_dock)
+        self.workspace.splitDockWidget(self.editor_dock, self.snapshots_dock, Qt.Vertical)
+        self.snapshots_dock.show()
+
     def _build_layout(self) -> None:
         self.editor_panel = QWidget()
         editor_layout = QVBoxLayout(self.editor_panel)
@@ -260,9 +268,11 @@ class ViewBuilderMixin:
             "Mesh Preview",
             self.preview,
         )
+        self.snapshots_dock = self._make_panel_dock("snapshots_dock", "Snapshots", self.snapshots_panel)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.editor_dock)
         self.workspace.addDockWidget(Qt.LeftDockWidgetArea, self.preview_dock)
         self.workspace.splitDockWidget(self.editor_dock, self.preview_dock, Qt.Horizontal)
+        self._place_snapshots_dock()
         previous_plot_dock = None
         for entry in self.plot_entries:
             tool_actions = [self.plot_limit_actions[entry.plot_id]]
@@ -315,10 +325,7 @@ class ViewBuilderMixin:
             [420, 520, *([520] * len(self.plot_docks))],
             Qt.Horizontal,
         )
-        for dock_id, dock in (
-            ("editor", self.editor_dock),
-            ("preview", self.preview_dock),
-        ):
+        for dock_id, dock in self._panel_docks().items():
             action = self.panel_view_actions.get(dock_id)
             if action is not None:
                 action.toggled.connect(lambda checked, dock_id=dock_id: self._set_panel_visible(dock_id, checked))

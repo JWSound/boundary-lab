@@ -68,7 +68,7 @@ from blab.system_solve import (
 )
 from blab.ui.application_state import OperationPhase, SolveCompletion
 from blab.ui.main_window.solve_session import SolveSession
-from blab.ui.main_window.workflow_view import PlotPresenter, SolveInputs, WorkflowView
+from blab.ui.main_window.workflow_view import PlotPresenter, SolveInputs, SolveSnapshots, WorkflowView
 from blab.ui.operation_controllers import (
     GeometryController,
     SolveController,
@@ -105,8 +105,10 @@ class SolveWorkflowController(QObject):
         geometry_controller: GeometryController,
         solve_controller: SolveController,
         preparations=None,
+        snapshots: SolveSnapshots | None = None,
     ) -> None:
         super().__init__(parent)
+        self._snapshots = snapshots
         self._view = view
         self._plots = plots
         self._inputs = inputs
@@ -153,8 +155,11 @@ class SolveWorkflowController(QObject):
 
         The same eleven lines opened all three solve paths; ``clear_plots``
         already resets the session, so the resets that used to bracket it were
-        redundant.
+        redundant. The Snapshot list records the inputs here, before anything
+        can change them.
         """
+        if self._snapshots is not None:
+            self._snapshots.capture_solve_inputs()
         self._plots.clear_plots()
         self._plots.apply_last_completed_comparison()
         self._view.set_balloon_plot_available(False)
@@ -773,6 +778,12 @@ class SolveWorkflowController(QObject):
         self._view.set_workflow_phase(OperationPhase.IDLE)
         session = self._session
         session.finalize_results(status=completion.phase.value)
+        if self._snapshots is not None:
+            solved = session.solved_system
+            if completion.completed and solved is not None and solved.complete:
+                self._snapshots.finish_solve(session)
+            else:
+                self._snapshots.discard_solve()
         provider_job_id, self._provider_job_id = self._provider_job_id, None
         if provider_job_id is not None:
             self.provider_solve_finished.emit(provider_job_id, completion, session.solved_system)

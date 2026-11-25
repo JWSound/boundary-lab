@@ -1,0 +1,108 @@
+"""The open project's Snapshot list and store, and the solve/list events that change them.
+
+A controller, not a widget: :class:`~blab.ui.snapshots_panel.SnapshotsPanel` renders
+:attr:`SnapshotsController.snapshots` and forwards user actions here; the solve and project
+workflows call the solve and reset hooks. The list rules themselves live in
+:mod:`blab.snapshots` (Qt-free).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal
+
+from blab.channel_synthesis import channel_configs_from_payload
+from blab.snapshots import SnapshotContent, SnapshotEntry, SnapshotList, SnapshotStore, StoredInputs
+
+
+class SnapshotsController(QObject):
+    """Owns the Snapshot list and the store holding its input files for one open project."""
+
+    #: Emitted after any change to the list (entries, names, order, Main, Overlays) or its replacement.
+    changed = Signal()
+
+    def __init__(self, parent: QObject | None, *, project_payload: Callable[[], dict]) -> None:
+        super().__init__(parent)
+        self._project_payload = project_payload
+        self._snapshots = SnapshotList()
+        self._store: SnapshotStore | None = None
+        self._pending: tuple[StoredInputs, tuple] | None = None
+        #: Bumped by user edits to the list (copy, rename, delete, Overlay ticks), not by a new Latest.
+        self.revision = 0
+
+    @property
+    def snapshots(self) -> SnapshotList:
+        return self._snapshots
+
+    @property
+    def store(self) -> SnapshotStore:
+        if self._store is None:
+            self._store = SnapshotStore.temporary()
+        return self._store
+
+    # -- solve hooks ----------------------------------------------------------
+
+    def capture_solve_inputs(self) -> None:
+        """Record the inputs and channel settings of the solve that is starting."""
+        payload = self._project_payload()
+        self._pending = (
+            self.store.capture_inputs(payload),
+            tuple(channel_configs_from_payload(payload.get("channel_config_by_name"))),
+        )
+
+    def finish_solve(self, session: Any) -> SnapshotEntry | None:
+        """Make the finished solve Latest (and Main), with the inputs recorded at its start."""
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return None
+        inputs, channels = pending
+        entry = self._snapshots.set_latest(SnapshotContent.from_session(inputs, session, channels, store=self.store))
+        self.changed.emit()
+        return entry
+
+    def discard_solve(self) -> None:
+        """Forget the inputs of a solve that was cancelled, failed or did not finish every frequency."""
+        self._pending = None
+
+    # -- list edits -------------------------------------------------------------
+
+    def copy_latest(self) -> SnapshotEntry:
+        latest = self._snapshots.latest
+        if latest is None:
+            raise ValueError("There is no Latest to copy.")
+        return self._edit(lambda: self._snapshots.add_snapshot(latest.content.copy()))
+
+    def rename(self, entry_id: str, name: str) -> None:
+        name = name.strip()
+        if not name or name == self._snapshots.entry(entry_id).name:
+            return
+        self._edit(lambda: self._snapshots.rename(entry_id, name))
+
+    def delete(self, entry_id: str) -> None:
+        self._edit(lambda: self._snapshots.delete(entry_id))
+
+    def set_overlay(self, entry_id: str, overlay: bool) -> None:
+        if self._snapshots.is_overlay(entry_id) == overlay:
+            return
+        self._edit(lambda: self._snapshots.set_overlay(entry_id, overlay))
+
+    def _edit(self, change: Callable[[], Any]) -> Any:
+        result = change()
+        self.revision += 1
+        self.changed.emit()
+        return result
+
+    # -- project lifecycle ------------------------------------------------------
+
+    def reset(self, snapshots: SnapshotList | None = None, store: SnapshotStore | None = None) -> None:
+        """Replace the list (empty for a new project) and, when given, the store its inputs live in."""
+        if store is not None and store is not self._store:
+            if self._store is not None:
+                self._store.close()
+            self._store = store
+        self._snapshots = SnapshotList() if snapshots is None else snapshots
+        self._pending = None
+        self.revision += 1
+        self.changed.emit()

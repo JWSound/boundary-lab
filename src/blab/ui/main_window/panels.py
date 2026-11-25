@@ -11,8 +11,16 @@ class PanelVisibilityMixin:
     Mixed into :class:`~blab.ui.main_window.window.MainWindow`.
     """
 
+    def _panel_docks(self) -> dict:
+        """Non-plot panel docks by View-menu id."""
+        docks = {"editor": self.editor_dock, "preview": self.preview_dock}
+        snapshots_dock = getattr(self, "snapshots_dock", None)
+        if snapshots_dock is not None:
+            docks["snapshots"] = snapshots_dock
+        return docks
+
     def _set_panel_visible(self, dock_id: str, visible: bool) -> None:
-        dock = self.editor_dock if dock_id == "editor" else self.preview_dock if dock_id == "preview" else None
+        dock = self._panel_docks().get(dock_id)
         if dock is None:
             return
         if dock.isHidden() == visible:
@@ -24,11 +32,7 @@ class PanelVisibilityMixin:
         action = self.panel_view_actions.get(dock_id)
         if action is None:
             return
-        dock = None
-        if dock_id == "editor":
-            dock = self.editor_dock
-        elif dock_id == "preview":
-            dock = self.preview_dock
+        dock = self._panel_docks().get(dock_id)
         with QSignalBlocker(action):
             action.setChecked(dock is not None and not dock.isHidden())
 

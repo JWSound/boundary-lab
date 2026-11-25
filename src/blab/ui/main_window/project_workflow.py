@@ -96,8 +96,10 @@ class ProjectWorkflowController(QObject):
         activities: ActivityController | None = None,
         preparations=None,
         solve_session=None,
+        snapshots=None,
     ) -> None:
         super().__init__(parent)
+        self._snapshots = snapshots
         self._view = view
         self._inputs = inputs
         self._session = session
