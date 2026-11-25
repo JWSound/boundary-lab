@@ -442,8 +442,10 @@ class ResultProjectionService:
     ) -> VisualizationProjection | None:
         """Project measured data: its own flat target feeds spinorama and Isobars; on-axis and group delay are raw.
 
-        Measurements have no impedance, sphere, motion or electrical data.
+        Measurements have no impedance, sphere, motion or electrical data. The horizontal Isobar is normalized to
+        the Measurement's own reference angle, as a solve's is to the flat-target angle (the preference).
         """
+        options = replace(options, horizontal_reference_angle_deg=dataset.flat_target_reference_angle_deg)
         dataset.set_channel_synthesis(channels)
         corrected, uncorrected = measurement_projection_datasets(dataset)
         directivity = self._prepare_solve(corrected, channels, options)
