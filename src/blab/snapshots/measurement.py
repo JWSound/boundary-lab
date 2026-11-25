@@ -1,4 +1,4 @@
-"""Measurement entries: create them from a source entry and files, and rebuild their derived results."""
+"""Measurements: create them from a source entry and files, and rebuild their derived results."""
 
 from __future__ import annotations
 
