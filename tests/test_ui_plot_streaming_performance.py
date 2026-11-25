@@ -268,6 +268,7 @@ def test_final_plot_refresh_skips_tab_covered_canvases() -> None:
         _plot_entry_is_actively_visible=lambda entry: entry.plot_id == "active",
         solve_session=SimpleNamespace(use_final_isobar_resolution=True),
         prepared_live_dataset=lambda **_options: dataset,
+        refresh_overlays=lambda: None,
     )
 
     result = MainWindow.refresh_plots(window, active_only=False)

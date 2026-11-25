@@ -41,6 +41,7 @@ from blab.plot_style import (
 )
 from blab.plotting import VisualizerConfig
 from blab.spinorama import SpinoramaCurves, compute_spinorama_from_planes
+from blab.ui.plot_overlays import OverlayCurve, OverlayDrawingMixin, OverlaySeries
 
 ISOBAR_COLORBAR_MIN_TICK_STEP_DB = 3.0
 LIVE_ISOBAR_ANGLE_SAMPLES = 180
@@ -1263,7 +1264,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self.draw_idle()
 
 
-class RawCoordinatePlotCanvas(InteractivePlotCanvas):
+class RawCoordinatePlotCanvas(OverlayDrawingMixin, InteractivePlotCanvas):
     """Shared raw-coordinate crosshair overlay for Cartesian line plots."""
 
     def __init__(self, figure: Figure, title: str, *, secondary_axes=None) -> None:
@@ -1485,6 +1486,9 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_y_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -1561,6 +1565,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         for index in range(impedance_real.shape[0]):
             self._lines[index * 2].set_data(freqs_hz, impedance_real[index])
             self._lines[index * 2 + 1].set_data(freqs_hz, impedance_imag[index])
+        self._redraw_overlays()
         self._apply_series_visibility()
         self._update_y_limits()
         self._apply_manual_axis_limits()
@@ -1591,6 +1596,20 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz, radiator_names, impedance_real, impedance_imag = state
+        main_lines = {line.get_label(): line for line in self._lines}
+        curves = []
+        for index in range(impedance_real.shape[0]):
+            name = str(radiator_names[index]) if index < radiator_names.size else f"Radiator {index + 1}"
+            for part, values, width in (
+                ("Z real", impedance_real[index], 1.5),
+                ("Z imag", impedance_imag[index], SECONDARY_LINE_WIDTH),
+            ):
+                label = f"{name} {part}"
+                curves.append(OverlaySeries(name, label, freqs_hz, values, self.axes, width, main_lines.get(label)))
+        return curves
+
     def _apply_series_visibility(self) -> None:
         visible_lines = []
         for index, label in enumerate(self._series_labels):
@@ -1600,18 +1619,16 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
                 line.set_visible(visible)
                 if visible:
                     visible_lines.append(line)
+        self._apply_overlay_visibility()
         legend = self.axes.get_legend()
         if legend is not None:
             legend.remove()
-        if visible_lines:
-            self.axes.legend(
-                visible_lines,
-                [line.get_label() for line in visible_lines],
-                loc="best",
-            )
+        handles, labels = self._legend_with_overlays(visible_lines)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_y_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for line in self._lines:
             if not line.get_visible():
                 continue
@@ -1702,6 +1719,9 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.phase_axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_magnitude_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -1831,33 +1851,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._plot_state = state
         self._invalidate_crosshair_background()
         if freqs_hz.size:
-            on_axis = np.asarray(
-                [
-                    np.interp(
-                        0.0,
-                        angles_deg.astype(float),
-                        row.astype(float),
-                    )
-                    for row in horizontal_spl_db
-                ],
-                dtype=float,
-            )
-            series: list[tuple[str, np.ndarray]] = [("Sum", on_axis)]
-            phase_series: dict[str, np.ndarray] = {}
-            if on_axis_phase_deg is not None and np.asarray(on_axis_phase_deg).shape == freqs_hz.shape:
-                phase_series["Sum"] = np.asarray(on_axis_phase_deg, dtype=float)
-            if channel_names is not None and channel_on_axis_spl_db is not None:
-                names = np.asarray(channel_names)
-                channel_curves = np.asarray(channel_on_axis_spl_db, dtype=float)
-                for index, name in enumerate(names):
-                    if index >= channel_curves.shape[0]:
-                        continue
-                    label = str(name)
-                    series.append((label, channel_curves[index]))
-                    if channel_on_axis_phase_deg is not None and index < np.asarray(channel_on_axis_phase_deg).shape[0]:
-                        phase = np.asarray(channel_on_axis_phase_deg[index], dtype=float)
-                        if phase.shape == freqs_hz.shape:
-                            phase_series[label] = phase
+            series, phase_series = _on_axis_series(state)
             labels = tuple(name for name, _values in series)
             if labels != self._series_labels:
                 for line in (*self._magnitude_lines.values(), *self._phase_lines.values()):
@@ -1895,9 +1889,9 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
 
             self._phase_available = bool(phase_series)
             self.show_phase_action.setEnabled(self._phase_available)
-            self._apply_series_visibility()
-            self._update_magnitude_limits()
-
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_magnitude_limits()
         self._apply_manual_axis_limits()
         apply_compact_plot_text(self.axes)
         apply_compact_plot_text(self.phase_axes)
@@ -1940,6 +1934,41 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz = state[0]
+        series, phase_series = _on_axis_series(state)
+        curves = []
+        for label, values in series:
+            curves.append(
+                OverlaySeries(
+                    label,
+                    label,
+                    freqs_hz,
+                    values,
+                    self.axes,
+                    2.0 if label == "Sum" else 1.3,
+                    self._magnitude_lines.get(label),
+                )
+            )
+        for label, values in phase_series.items():
+            phase_freqs, wrapped_phase = _phase_curve_with_wrap_breaks(freqs_hz, values)
+            curves.append(
+                OverlaySeries(
+                    label,
+                    label,
+                    phase_freqs,
+                    wrapped_phase,
+                    self.phase_axes,
+                    SECONDARY_LINE_WIDTH,
+                    self._phase_lines.get(label),
+                    phase=True,
+                )
+            )
+        return curves
+
+    def _overlay_series_shown(self, curve: OverlayCurve) -> bool:
+        return not curve.phase or self.show_phase_action.isChecked()
+
     def _apply_series_visibility(self) -> None:
         show_phase = self.show_phase_action.isChecked() and self._phase_available
         any_phase_visible = False
@@ -1950,7 +1979,8 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
             phase_visible = visible and show_phase and np.asarray(phase_line.get_ydata()).size > 0
             phase_line.set_visible(phase_visible)
             any_phase_visible = any_phase_visible or phase_visible
-        self.phase_axes.set_visible(any_phase_visible)
+        overlay_phase_visible = self._apply_overlay_visibility()
+        self.phase_axes.set_visible(any_phase_visible or overlay_phase_visible)
         self._refresh_magnitude_legend()
 
     def _refresh_magnitude_legend(self) -> None:
@@ -1960,11 +1990,12 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         visible_lines = [
             self._magnitude_lines[label] for label in self._series_labels if self._series_visibility.get(label, True)
         ]
-        if visible_lines:
-            self.axes.legend(visible_lines, [line.get_label() for line in visible_lines], loc="best")
+        handles, labels = self._legend_with_overlays(visible_lines)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_magnitude_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for label in self._series_labels:
             line = self._magnitude_lines[label]
             if not line.get_visible():
@@ -1976,6 +2007,42 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         if finite_rows:
             ymax = float(np.ceil(np.max(np.concatenate(finite_rows)) / 5.0) * 5.0)
             self.axes.set_ylim(ymax - ON_AXIS_DB_SPAN, ymax)
+
+
+def _on_axis_series(state) -> tuple[list[tuple[str, np.ndarray]], dict[str, np.ndarray]]:
+    """On-axis magnitude curves (Sum first, then channels) and phase curves of a normalized plot state."""
+    (
+        freqs_hz,
+        angles_deg,
+        horizontal_spl_db,
+        channel_names,
+        channel_on_axis_spl_db,
+        on_axis_phase_deg,
+        channel_on_axis_phase_deg,
+    ) = state
+    if not np.asarray(freqs_hz).size:
+        return [], {}
+    on_axis = np.asarray(
+        [np.interp(0.0, angles_deg.astype(float), row.astype(float)) for row in horizontal_spl_db],
+        dtype=float,
+    )
+    series: list[tuple[str, np.ndarray]] = [("Sum", on_axis)]
+    phase_series: dict[str, np.ndarray] = {}
+    if on_axis_phase_deg is not None and np.asarray(on_axis_phase_deg).shape == freqs_hz.shape:
+        phase_series["Sum"] = np.asarray(on_axis_phase_deg, dtype=float)
+    if channel_names is not None and channel_on_axis_spl_db is not None:
+        names = np.asarray(channel_names)
+        channel_curves = np.asarray(channel_on_axis_spl_db, dtype=float)
+        for index, name in enumerate(names):
+            if index >= channel_curves.shape[0]:
+                continue
+            label = str(name)
+            series.append((label, channel_curves[index]))
+            if channel_on_axis_phase_deg is not None and index < np.asarray(channel_on_axis_phase_deg).shape[0]:
+                phase = np.asarray(channel_on_axis_phase_deg[index], dtype=float)
+                if phase.shape == freqs_hz.shape:
+                    phase_series[label] = phase
+    return series, phase_series
 
 
 def _phase_curve_with_wrap_breaks(
@@ -2056,6 +2123,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         self.axes.set_ylim(*SPINORAMA_SPL_LIMITS)
         self.di_axes.set_ylim(*SPINORAMA_DI_LIMITS)
         self.axes.grid(which="major", color="#808080", linewidth=0.8, alpha=GRID_LINE_ALPHA)
+        self._draw_overlay_curves()
         apply_compact_plot_text(self.axes)
         apply_compact_plot_text(self.di_axes)
         self._apply_manual_axis_limits()
@@ -2179,6 +2247,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
             self._spl_lines[name].set_data(curves.freq_hz, values)
         for name, values in di_curves:
             self._di_lines[name].set_data(curves.freq_hz, values)
+        self._draw_overlay_curves()
 
         self.axes.set_ylim(*SPINORAMA_SPL_LIMITS)
         self.di_axes.set_ylim(*SPINORAMA_DI_LIMITS)
@@ -2189,3 +2258,29 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         if self._crosshair_visible:
             self._redraw_crosshair()
         self.draw_idle()
+
+    def _normalized_overlay_state(self, state: SpinoramaCurves) -> SpinoramaCurves:
+        return _snapshot_spinorama_curves(state)
+
+    def _overlay_series(self, state: SpinoramaCurves) -> list[OverlaySeries]:
+        spl = [
+            OverlaySeries(name, name, state.freq_hz, values, self.axes, 1.5, self._spl_lines.get(name))
+            for name, values in state.spl_curves()
+        ]
+        di = [
+            OverlaySeries(
+                name, name, state.freq_hz, values, self.di_axes, SECONDARY_LINE_WIDTH, self._di_lines.get(name)
+            )
+            for name, values in state.di_curves()
+        ]
+        return [*spl, *di]
+
+    def _draw_overlay_curves(self) -> None:
+        """Overlay curves plus their own legend: Main's legend fills the reserved margin below the axes."""
+        self._redraw_overlays()
+        legend = self.di_axes.get_legend()
+        if legend is not None:
+            legend.remove()
+        handles, labels = self._legend_with_overlays(())
+        if handles:
+            self.di_axes.legend(handles, labels, loc="upper right", frameon=False, handlelength=2.4)

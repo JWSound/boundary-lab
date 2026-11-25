@@ -8,6 +8,7 @@ from matplotlib.ticker import AutoMinorLocator, LogLocator, MaxNLocator
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
+from blab.ui.plot_overlays import OverlaySeries
 from blab.ui.plots import (
     GRID_LINE_ALPHA,
     MINOR_GRID_LINE_ALPHA,
@@ -73,6 +74,9 @@ class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_y_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -132,6 +136,7 @@ class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
             self._sync_trace_filter_actions(labels)
         for index, label in enumerate(labels):
             self._lines[label].set_data(freqs_hz, excursion_mm[index])
+        self._redraw_overlays()
         self._apply_series_visibility()
         self._update_y_limits()
         self._apply_manual_axis_limits()
@@ -162,18 +167,31 @@ class FrequencyTraceCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz, names, values = state
+        curves = []
+        for index, value in enumerate(names.tolist()):
+            label = str(value)
+            width = 1.5
+            curves.append(
+                OverlaySeries(label, label, freqs_hz, values[index], self.axes, width, self._lines.get(label))
+            )
+        return curves
+
     def _apply_series_visibility(self) -> None:
         for label, line in self._lines.items():
             line.set_visible(self._series_visibility.get(label, True))
+        self._apply_overlay_visibility()
         legend = self.axes.get_legend()
         if legend is not None:
             legend.remove()
         visible = [line for line in self._lines.values() if line.get_visible()]
-        if visible:
-            self.axes.legend(visible, [line.get_label() for line in visible], loc="best")
+        handles, labels = self._legend_with_overlays(visible)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_y_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for line in self._lines.values():
             if not line.get_visible():
                 continue
@@ -216,6 +234,7 @@ class InterfaceRadiationCanvas(FrequencyTraceCanvas):
 
     def _update_y_limits(self) -> None:
         rows = [np.asarray(line.get_ydata(), dtype=float) for line in self._lines.values() if line.get_visible()]
+        rows.extend(self._visible_overlay_values(self.axes))
         values = np.concatenate(rows) if rows else np.empty(0)
         values = values[np.isfinite(values)]
         if values.size:

@@ -59,6 +59,7 @@ from blab.ui.main_window.geometry_workflow import GeometryWorkflowController
 from blab.ui.main_window.main_display import MainDisplayMixin
 from blab.ui.main_window.mesh_workflow import MeshWorkflowMixin
 from blab.ui.main_window.observation_planes import ObservationPlaneController
+from blab.ui.main_window.overlay_presenter import OverlayPresenterMixin
 from blab.ui.main_window.panels import PanelVisibilityMixin
 from blab.ui.main_window.plot_presenter import PlotPresenterMixin
 from blab.ui.main_window.preferences import PreferencesMixin
@@ -115,6 +116,7 @@ class MainWindow(
     ExportsMixin,
     DialogActionsMixin,
     PlotPresenterMixin,
+    OverlayPresenterMixin,
     MainDisplayMixin,
     QMainWindow,
 ):
@@ -307,6 +309,7 @@ class MainWindow(
         self.solve_session = SolveSession()
         self.snapshots = SnapshotsController(self, project_payload=lambda: self.project_workflow.project_payload())
         self.snapshots.main_changed.connect(self._display_main)
+        self.snapshots.changed.connect(self.refresh_overlays)
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
