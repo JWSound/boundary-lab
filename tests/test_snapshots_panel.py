@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
+from time import monotonic
 
+import numpy as np
 from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtTest import QTest
 
 from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
@@ -127,3 +130,73 @@ def test_overlay_ticks_follow_the_list_rules(main_window) -> None:
     last = panel.item_for(entries[5].id)
     assert not last.flags() & Qt.ItemFlag.ItemIsUserCheckable
     assert last.toolTip(OVERLAY_COLUMN) == "At most 4 Overlays"
+
+
+def _save_as(main_window, monkeypatch, path, include_results=True) -> None:
+    monkeypatch.setattr(main_window, "choose_project_save", lambda *args: (path, include_results))
+    assert main_window.project_workflow.save_project_as()
+
+
+def _reopen(main_window, path, *, background=False) -> None:
+    workflow = main_window.project_workflow
+    workflow.new_project()
+    assert main_window.snapshots_panel.row_names() == []
+    if not background:
+        workflow._preparations = None
+    workflow.open_recent_project(path)
+    deadline = monotonic() + 5
+    while main_window.preparations.active and monotonic() < deadline:
+        QTest.qWait(10)
+    assert main_window.project_session.path == path
+
+
+def test_solve_copy_rename_save_and_reopen_restores_the_list(main_window, monkeypatch, tmp_path) -> None:
+    panel = main_window.snapshots_panel
+    workflow = main_window.project_workflow
+    path = tmp_path / "design.blab"
+    fake_solve(main_window, scale=1.0)
+    panel.copy_button.click()
+    first = panel.current_entry()
+    panel.item_for(first.id).setText(NAME_COLUMN, "Narrow")
+    fake_solve(main_window, scale=2.0)
+    panel.copy_button.click()
+    second = panel.current_entry()
+    panel.item_for(second.id).setText(NAME_COLUMN, "Wide")
+    names = panel.row_names()
+    assert names[1:] == ["Wide", "Narrow"]
+    assert workflow.has_unsaved_project_changes()
+
+    _save_as(main_window, monkeypatch, path)
+    assert not workflow.has_unsaved_project_changes()
+    panel.item_for(second.id).setText(NAME_COLUMN, "Wider")
+    assert workflow.has_unsaved_project_changes()
+    panel.item_for(second.id).setText(NAME_COLUMN, "Wide")
+    assert workflow.save_project()
+    _reopen(main_window, path, background=True)
+
+    snapshots = main_window.snapshots.snapshots
+    assert panel.row_names() == names
+    latest, wide, narrow = snapshots.entries_in_list_order()
+    assert latest.is_latest and snapshots.main is latest
+    np.testing.assert_allclose(
+        np.abs(wide.content.results["live_dataset"].results[100.0].horizontal_pressure),
+        2 * np.abs(narrow.content.results["live_dataset"].results[100.0].horizontal_pressure),
+    )
+    assert main_window.solve_session.solved_system.run_id == latest.content.results["solved_system"].run_id
+    assert not workflow.has_unsaved_project_changes()
+
+
+def test_saving_without_results_keeps_the_snapshots_and_drops_latest(main_window, monkeypatch, tmp_path) -> None:
+    panel = main_window.snapshots_panel
+    path = tmp_path / "lean.blab"
+    fake_solve(main_window)
+    panel.copy_button.click()
+    panel.item_for(panel.current_entry().id).setText(NAME_COLUMN, "Keeper")
+
+    _save_as(main_window, monkeypatch, path, include_results=False)
+    _reopen(main_window, path)
+
+    assert panel.row_names() == ["Keeper"]
+    assert main_window.snapshots.snapshots.main.name == "Keeper"
+    assert main_window.solve_session.solved_system is None
+    assert not main_window.project_workflow.has_unsaved_project_changes()

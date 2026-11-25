@@ -100,6 +100,7 @@ class ProjectWorkflowController(QObject):
     ) -> None:
         super().__init__(parent)
         self._snapshots = snapshots
+        self._saved_snapshots_revision = None if snapshots is None else snapshots.revision
         self._view = view
         self._inputs = inputs
         self._session = session
@@ -221,14 +222,21 @@ class ProjectWorkflowController(QObject):
     def mark_project_clean(self) -> None:
         self._session.mark_clean(self.project_payload())
 
+    def _current_run_id(self):
+        if self._snapshots is not None:
+            latest = self._snapshots.snapshots.latest
+            current = latest.content.results.get("solved_system") if latest is not None else None
+        else:
+            current = self._solve_session.solved_system if self._solve_session else None
+        return current.run_id if current else None
+
     def has_unsaved_project_changes(self) -> bool:
-        current = self._solve_session.solved_system if self._solve_session else None
-        results_changed = (
-            self._include_results
-            and (self._session.path is None or self._session.path.suffix.lower() == ".blab")
-            and (current.run_id if current else None) != self._saved_run_id
+        packaged = self._session.path is None or self._session.path.suffix.lower() == ".blab"
+        results_changed = packaged and self._include_results and self._current_run_id() != self._saved_run_id
+        snapshots_changed = (
+            packaged and self._snapshots is not None and self._snapshots.revision != self._saved_snapshots_revision
         )
-        return results_changed or self._session.has_unsaved_changes(self.project_payload())
+        return results_changed or snapshots_changed or self._session.has_unsaved_changes(self.project_payload())
 
     def confirm_unsaved_project_changes(self, action: str) -> bool:
         """Whether ``action`` may proceed, saving first if the user asks for it.
@@ -260,6 +268,9 @@ class ProjectWorkflowController(QObject):
         )
         self._include_results = True
         self._saved_run_id = None
+        if self._snapshots is not None:
+            self._snapshots.reset()
+            self._saved_snapshots_revision = self._snapshots.revision
         self._apply_project_preferences(defaults)
         self._geometry_store.generated_by_document_id = {}
         self._inputs.rebuild_generator_document_tabs()
@@ -290,6 +301,8 @@ class ProjectWorkflowController(QObject):
         return self._save_project_to_path(path, include_results)
 
     def _has_results(self):
+        if self._snapshots is not None and self._snapshots.snapshots.latest is not None:
+            return True
         return (
             self._solve_session is not None
             and self._solve_session.result_builder is None
@@ -302,12 +315,24 @@ class ProjectWorkflowController(QObject):
                 from blab.project.package import write_package
 
                 include_results = self._include_results if include_results is None else include_results
-                project_path = write_package(
-                    path, self.project_payload(), include_results, self._solve_session if self._has_results() else None
-                )
+                if self._snapshots is not None:
+                    project_path = write_package(
+                        path,
+                        self.project_payload(),
+                        include_results,
+                        snapshots=self._snapshots.snapshots,
+                        store=self._snapshots.store,
+                    )
+                    self._saved_snapshots_revision = self._snapshots.revision
+                else:
+                    project_path = write_package(
+                        path,
+                        self.project_payload(),
+                        include_results,
+                        self._solve_session if self._has_results() else None,
+                    )
                 self._include_results = include_results
-                current = self._solve_session.solved_system if self._solve_session else None
-                self._saved_run_id = current.run_id if current else None
+                self._saved_run_id = self._current_run_id()
             else:
                 project_path = write_project_file(path, self.project_payload())
             self._session.path = project_path
@@ -341,11 +366,14 @@ class ProjectWorkflowController(QObject):
 
     def _load_project_from_path(self, path: Path) -> None:
         def read_document():
+            """``(payload, include_results, results, snapshots)``; ``snapshots`` is ``(list, store)`` or None."""
             if path.suffix.lower() == ".blab":
-                from blab.project.package import read_package
+                if self._snapshots is None:
+                    from blab.project.package import read_package
 
-                return read_package(path, with_results=True)
-            return read_project_file(path), True, None
+                    return (*read_package(path, with_results=True), None)
+                return _read_package_with_snapshots(path)
+            return read_project_file(path), True, None, None
 
         if self._preparations is not None:
             self._preparations.cancel("preview")
@@ -354,20 +382,20 @@ class ProjectWorkflowController(QObject):
             snapshot = deepcopy(document)
 
             def read():
-                payload, include_results, results = read_document()
+                payload, include_results, results, snapshots = read_document()
                 generated = {}
                 for item in generator_documents_from_payload(payload.get("generator_documents")):
                     try:
                         generated[item.id] = restore_generator_document(item)
                     except Exception:
                         generated[item.id] = None
-                return payload, generated, include_results, results
+                return payload, generated, include_results, results, snapshots
 
             def complete(result):
-                if self._project is not document:
-                    return
-                if self._project != snapshot:
-                    self._view.show_status("Project opening discarded because the current project changed")
+                if self._project is not document or self._project != snapshot:
+                    _close_loaded_snapshots(result[-1])
+                    if self._project is document:
+                        self._view.show_status("Project opening discarded because the current project changed")
                     return
                 self._finish_project_load(path, *result)
 
@@ -379,16 +407,22 @@ class ProjectWorkflowController(QObject):
             return
         try:
             with self._activities.start("Reading project..."):
-                payload, include_results, results = read_document()
-            self._finish_project_load(path, payload, None, include_results, results)
+                payload, include_results, results, snapshots = read_document()
+            self._finish_project_load(path, payload, None, include_results, results, snapshots)
         except Exception as exc:
             self._view.show_error("Open project failed", str(exc))
 
-    def _finish_project_load(self, path, payload, generated_results=None, include_results=True, results=None):
+    def _finish_project_load(
+        self, path, payload, generated_results=None, include_results=True, results=None, snapshots=None
+    ):
         try:
             with self._activities.start("Opening project..."):
                 self._apply_project_payload(payload, generated_results=generated_results)
                 self._include_results = include_results
+                if self._snapshots is not None:
+                    self._snapshots.reset(*(snapshots or ()))
+                    snapshots = None
+                    self._saved_snapshots_revision = self._snapshots.revision
                 current = results.get("solved_system") if results else None
                 self._saved_run_id = current.run_id if current else None
                 if results is not None:
@@ -400,6 +434,7 @@ class ProjectWorkflowController(QObject):
                 self.mark_project_clean()
                 self._view.show_status(f"Opened project {path}")
         except Exception as exc:
+            _close_loaded_snapshots(snapshots)
             self._view.show_error("Open project failed", str(exc))
 
     # -- project preferences ------------------------------------------------
@@ -565,3 +600,29 @@ class ProjectWorkflowController(QObject):
             self._view.show_status(f"Exported {path}")
         except Exception as exc:
             self._view.show_error("Export failed", str(exc))
+
+
+def _read_package_with_snapshots(path: Path):
+    """Read a package into a new snapshot store: ``(payload, include_results, latest_results, (list, store))``.
+
+    The store is owned by the caller from here on; the session results are Latest's (an own copy, since
+    plotting re-synthesizes the live dataset).
+    """
+    from blab.project.package import read_project_package
+    from blab.snapshots import SnapshotStore
+    from blab.snapshots.results import copy_results
+
+    store = SnapshotStore.temporary()
+    try:
+        package = read_project_package(path, store=store)
+    except Exception:
+        store.close()
+        raise
+    latest = package.snapshots.latest
+    results = copy_results(latest.content.results) if latest is not None else None
+    return package.payload, package.include_results, results, (package.snapshots, store)
+
+
+def _close_loaded_snapshots(snapshots) -> None:
+    if snapshots is not None:
+        snapshots[1].close()
