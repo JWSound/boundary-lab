@@ -33,9 +33,16 @@ class SnapshotsController(QObject):
     #: Emitted when the plots should be redrawn from Main (Main switched, or a solve left no new Latest).
     main_changed = Signal()
 
-    def __init__(self, parent: QObject | None, *, project_payload: Callable[[], dict]) -> None:
+    def __init__(
+        self,
+        parent: QObject | None,
+        *,
+        project_payload: Callable[[], dict],
+        restore_inputs: Callable[[SnapshotEntry, SnapshotStore], bool] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._project_payload = project_payload
+        self._restore_inputs = restore_inputs
         self._snapshots = SnapshotList()
         self._store: SnapshotStore | None = None
         self._pending: tuple[StoredInputs, tuple] | None = None
@@ -170,6 +177,15 @@ class SnapshotsController(QObject):
         self._edit(lambda: self._snapshots.replace_content(entry_id, entry.content.compacted()))
         if self.displayed_entry is entry:
             self.main_changed.emit()
+
+    def can_restore_inputs(self, entry_id: str) -> bool:
+        return self._restore_inputs is not None and self._snapshots.entry(entry_id).content.inputs is not None
+
+    def restore_inputs(self, entry_id: str) -> bool:
+        """Bring the entry's inputs back into the project; the list itself does not change."""
+        if not self.can_restore_inputs(entry_id):
+            return False
+        return self._restore_inputs(self._snapshots.entry(entry_id), self.store)
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()

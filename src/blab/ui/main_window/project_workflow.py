@@ -12,16 +12,19 @@ Follows the shape of :mod:`blab.ui.main_window.solve_workflow`.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from blab.channel_synthesis import channel_configs_from_payload
 from blab.generators.ath import ATH_PROVIDER_ID, ath_source_text, with_ath_source_text
 from blab.generators.registry import restore_generator_document
 from blab.generators.resources import generated_mesh_names as document_mesh_names
 from blab.observation_planes import observation_planes_from_payload
+from blab.paths import working_runs_root
 from blab.physical_model import (
     physical_system_from_dict,
     physical_system_to_dict,
@@ -45,6 +48,7 @@ from blab.project.model import (
     new_project_document,
     unique_generator_name,
 )
+from blab.snapshots import restored_project_payload
 from blab.ui.activity import ActivityController
 from blab.ui.dialogs import (
     MeshDialogEntry,
@@ -65,6 +69,7 @@ from blab.ui.settings import (
     gui_preferences_with_project_preferences,
     project_preferences_from_gui,
 )
+from blab.ui.source_channel_config import channel_config_payload
 
 #: Shared by the Ath design import and export pickers.
 ATH_CONFIG_FILTER = "Ath config files (*.cfg);;All files (*)"
@@ -448,6 +453,37 @@ class ProjectWorkflowController(QObject):
             )
         )
 
+    # -- restoring Snapshot inputs -------------------------------------------
+
+    def restore_snapshot_inputs(self, entry, store) -> bool:
+        """Replace the designs, meshes, physical system and channel settings with ``entry``'s, after asking.
+
+        The files come from ``store`` as editable copies in a new directory under the working runs folder,
+        so later regenerations write over the project's own copies and never into the store (ADR 0006).
+        Solve results, Main and Latest stay as they are. Returns whether the inputs were restored.
+        """
+        inputs = entry.content.inputs
+        if inputs is None:
+            return False
+        if not self._view.confirm(
+            "Restore inputs",
+            f"Replace the generator designs, imported meshes, physical system and channel settings "
+            f"with those of \u201c{entry.name}\u201d?",
+        ):
+            return False
+        root = working_runs_root() / "restored_inputs"
+        root.mkdir(parents=True, exist_ok=True)
+        captured = store.restore(inputs, tempfile.mkdtemp(prefix="restore-", dir=root))
+        channels = captured.get("channel_config_by_name")
+        if channel_configs_from_payload(channels) != tuple(entry.content.channel_configs):
+            channels = channel_config_payload(tuple(entry.content.channel_configs))
+        payload = restored_project_payload(
+            self.project_payload(), captured, channel_config_by_name=channels if isinstance(channels, dict) else {}
+        )
+        self._apply_project_payload(payload, restoring_inputs=True)
+        self._view.show_status(f"Restored inputs from {entry.name}")
+        return True
+
     # -- applying a loaded payload -----------------------------------------
 
     def _apply_project_payload(
@@ -455,7 +491,13 @@ class ProjectWorkflowController(QObject):
         payload: dict,
         *,
         generated_results: dict | None = None,
+        restoring_inputs: bool = False,
     ) -> None:
+        """Replace the open project with ``payload``.
+
+        ``restoring_inputs`` keeps the frequency range and preferences in the view and the solve results:
+        only the inputs changed, so nothing that shows results is invalidated.
+        """
         self._inputs.discard_channel_config_dialog()
         source_config = payload.get("source_config_by_name", {})
         if not isinstance(source_config, dict):
@@ -520,7 +562,8 @@ class ProjectWorkflowController(QObject):
             observation_planes=observation_planes_from_payload(payload.get("observation_planes")),
         )
         self._session.replace(loaded_document, path=self._session.path)
-        self._apply_project_preferences(loaded_document.project_preferences)
+        if not restoring_inputs:
+            self._apply_project_preferences(loaded_document.project_preferences)
         self._geometry_store.generated_by_document_id = {}
         for document in self._project.generator_documents:
             result = (
@@ -545,6 +588,9 @@ class ProjectWorkflowController(QObject):
                 self._geometry_store.clear_imported_radiators()
         self._inputs.ensure_seeded_exterior_system()
 
+        if restoring_inputs:
+            self.project_state_changed.emit("inputs_restored")
+            return
         self.project_state_changed.emit("project_loaded")
         self.solve_results_invalidated.emit("project_loaded")
 

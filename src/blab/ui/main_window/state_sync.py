@@ -82,7 +82,7 @@ class StateSyncMixin:
 
     @Slot(str)
     def _on_project_state_changed(self, _reason: str) -> None:
-        if _reason in {"project_loaded", "new_project"}:
+        if _reason in {"project_loaded", "new_project", "inputs_restored"}:
             self.clear_mesh_preview()
         self._refresh_mesh_preview()
         self._record_imported_mesh_source_fingerprints()

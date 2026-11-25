@@ -34,16 +34,20 @@ class MainDisplayMixin:
         self.refresh_contour_controls()
 
     def displayed_channel_configs(self) -> tuple[ChannelConfig, ...]:
-        """Channel settings of what the views show: a Snapshot's own, otherwise the project's (= Latest's)."""
+        """Channel settings of what the views show: Main's own, otherwise (a solve runs) the project's.
+
+        Latest's own settings follow the project's through the channel editor, but Restore inputs changes only
+        the project, so Latest keeps showing the settings stored with it.
+        """
         entry = self.snapshots.displayed_entry
-        if entry is None or entry.is_latest:
+        if entry is None:
             return self.channel_configs()
         return tuple(entry.content.channel_configs)
 
     def displayed_component_channel_by_id(self) -> dict[str, str]:
-        """Component-to-channel map of what the views show: a Snapshot's solve inputs, otherwise the project's."""
+        """Component-to-channel map of what the views show: Main's solve inputs, otherwise the project's."""
         entry = self.snapshots.displayed_entry
-        inputs = None if entry is None or entry.is_latest else entry.content.inputs
+        inputs = None if entry is None else entry.content.inputs
         if inputs is not None and isinstance(inputs.payload.get("component_channel_by_id"), dict):
             return dict(inputs.payload["component_channel_by_id"])
         return self.project.component_channel_by_id

@@ -130,6 +130,12 @@ class SnapshotsPanel(QWidget):
             "Drop this Snapshot's pressure fields to shrink the project; this can't be undone"
         )
         self.reduce_action.triggered.connect(self._reduce_current)
+
+        self.restore_action = QAction("Restore inputs", self)
+        self.restore_action.setToolTip(
+            "Replace the project's generator designs, imported meshes, physical system and channel settings"
+        )
+        self.restore_action.triggered.connect(self._restore_current)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         self.new_snapshots_combo = QComboBox(self)
@@ -196,7 +202,9 @@ class SnapshotsPanel(QWidget):
             self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
         except KeyError:
             actions = [self.rename_action, self.delete_action, self.new_group_action]
-            return [*actions, self.reduce_action] if self.reduce_action.isEnabled() else actions
+            if self.reduce_action.isEnabled():
+                actions.append(self.reduce_action)
+            return [*actions, self.restore_action]
         return [self.rename_action, self.ungroup_action]
 
     # -- rendering ----------------------------------------------------------
@@ -320,6 +328,7 @@ class SnapshotsPanel(QWidget):
         self.ungroup_action.setEnabled(group is not None)
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
         self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
+        self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
 
     # -- user actions ---------------------------------------------------------
 
@@ -356,6 +365,11 @@ class SnapshotsPanel(QWidget):
     def _on_new_snapshots_changed(self, text: str) -> None:
         if not self._refreshing:
             self.controller.set_compact_new_snapshots(text == COMPACT)
+
+    def _restore_current(self) -> None:
+        entry = self.current_entry()
+        if entry is not None:
+            self.controller.restore_inputs(entry.id)
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._refreshing:
