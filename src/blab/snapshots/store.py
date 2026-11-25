@@ -1,6 +1,6 @@
 """Content-addressed store for the files a Snapshot was solved with (ADR 0006).
 
-Capturing copies every file the project payload refers to (``blab.project.package._asset_fields``) into the
+Capturing copies every file the project payload refers to (``blab.project.package.asset_fields``) into the
 store and replaces its path with a reference ``snapshot-store:<sha256>/<basename>``. Identical content is
 stored once; stored files are never overwritten, so regenerating a mesh at the same project path leaves
 earlier captures unchanged.
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from blab.project.package import _asset_fields
+from blab.project.package import asset_fields
 
 REFERENCE_PREFIX = "snapshot-store:"
 _CHUNK = 1 << 20
@@ -60,37 +60,8 @@ class StoredInputs:
         return hash(self.files())
 
 
-#: The project inputs Restore inputs brings back; symmetry, frequency range, observation planes and other
-#: preferences stay as they are in the open project.
-RESTORED_INPUT_KEYS = (
-    "generator_documents",
-    "active_generator_document_id",
-    "imported_meshes",
-    "physical_system",
-    "component_channel_by_id",
-    "channel_config_by_name",
-)
-
-
-def restored_project_payload(
-    current: dict[str, Any], restored: dict[str, Any], *, channel_config_by_name: dict[str, Any]
-) -> dict[str, Any]:
-    """``current`` with the restored inputs (``RESTORED_INPUT_KEYS``) taken from ``restored``.
-
-    ``channel_config_by_name`` replaces the captured channel settings: an entry's own channel settings may
-    have been edited after its solve started.
-    """
-
-    payload = copy.deepcopy(current)
-    for key in RESTORED_INPUT_KEYS:
-        if key in restored:
-            payload[key] = copy.deepcopy(restored[key])
-    payload["channel_config_by_name"] = copy.deepcopy(channel_config_by_name)
-    return payload
-
-
 def _stored_files(payload: dict[str, Any]) -> Iterator[StoredFile]:
-    for record, keys in _asset_fields(payload):
+    for record, keys in asset_fields(payload):
         for key in keys:
             stored = StoredFile.parse(record.get(key))
             if stored is not None:
@@ -126,7 +97,7 @@ class SnapshotStore:
         """Copy every existing file the payload refers to into the store and refer to it by content."""
 
         captured = copy.deepcopy(payload)
-        for record, keys in _asset_fields(captured):
+        for record, keys in asset_fields(captured):
             for key in keys:
                 value = record.get(key)
                 if value and StoredFile.parse(value) is None and Path(value).is_file():
@@ -137,7 +108,7 @@ class SnapshotStore:
         """The captured payload with references replaced by paths of stored files with their original names."""
 
         payload = copy.deepcopy(inputs.payload)
-        for record, keys in _asset_fields(payload):
+        for record, keys in asset_fields(payload):
             for key in keys:
                 stored = StoredFile.parse(record.get(key))
                 if stored is not None:
@@ -154,7 +125,7 @@ class SnapshotStore:
         directory = Path(directory)
         payload = copy.deepcopy(inputs.payload)
         copies: dict[StoredFile, Path] = {}
-        for record, keys in _asset_fields(payload):
+        for record, keys in asset_fields(payload):
             for key in keys:
                 stored = StoredFile.parse(record.get(key))
                 if stored is None:

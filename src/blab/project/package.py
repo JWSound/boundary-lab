@@ -5,6 +5,8 @@ Version 2 adds ``snapshots.json`` (the Snapshot list), one result session per en
 (``results.json``) load their results as Latest.
 """
 
+from __future__ import annotations
+
 import copy
 import json
 import os
@@ -12,8 +14,12 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zipfile import ZIP_DEFLATED, ZipFile
+
+if TYPE_CHECKING:
+    # blab.snapshots reads payload files through asset_fields, so it is imported lazily at run time.
+    from blab.snapshots import SnapshotList, SnapshotStore
 
 PACKAGE_FORMAT = "boundary-lab-project"
 PACKAGE_VERSION = 2
@@ -29,10 +35,12 @@ _workspace = None
 class ProjectPackage:
     payload: dict[str, Any]
     include_results: bool
-    snapshots: Any  # blab.snapshots.SnapshotList
+    #: ``None`` only from ``read_package``-style reads without results; ``read_project_package`` always fills it.
+    snapshots: SnapshotList | None
 
 
-def _asset_fields(project):
+def asset_fields(project):
+    """Yield ``(record, keys)`` for every record of a project payload whose ``keys`` hold file paths."""
     for mesh in project.get("imported_meshes", []):
         yield mesh, ("source_file", "cleaned_file")
     for mesh in (project.get("physical_system") or {}).get("meshes", []):
@@ -45,7 +53,15 @@ def _asset_fields(project):
                 yield mesh, ("mesh_path",)
 
 
-def write_package(path, payload, include_results=True, session=None, *, snapshots=None, store=None):
+def write_package(
+    path,
+    payload,
+    include_results=True,
+    session=None,
+    *,
+    snapshots: SnapshotList | None = None,
+    store: SnapshotStore | None = None,
+):
     """Write a version-2 package.
 
     With results, ``snapshots`` (a ``SnapshotList`` whose stored inputs live in ``store``) is saved whole;
@@ -74,7 +90,7 @@ def write_package(path, payload, include_results=True, session=None, *, snapshot
                     assets[source] = member
                 return assets[source]
 
-            for record, keys in _asset_fields(project):
+            for record, keys in asset_fields(project):
                 for key in keys:
                     if record.get(key) and Path(record[key]).is_file():
                         record[key] = pack(record[key])
@@ -144,7 +160,7 @@ def read_package(path, *, with_results=False, asset_parent=None):
     return package.payload, package.include_results, session
 
 
-def read_project_package(path, *, store, asset_parent=None) -> ProjectPackage:
+def read_project_package(path, *, store: SnapshotStore, asset_parent=None) -> ProjectPackage:
     """Read a package with its Snapshot list; stored inputs are added to ``store``.
 
     A version-1 package's results become Latest with unknown inputs (``None``): it can't restore them.
@@ -158,7 +174,7 @@ def read_project_package(path, *, store, asset_parent=None) -> ProjectPackage:
     return package
 
 
-def _read(path, *, asset_parent, with_results, store):
+def _read(path, *, asset_parent, with_results, store: SnapshotStore | None) -> ProjectPackage:
     from blab.project.io import migrate_project_payload, resolve_project_paths
 
     global _workspace
@@ -187,7 +203,7 @@ def _read(path, *, asset_parent, with_results, store):
                         shutil.copyfileobj(source, output)
                 return str(target)
 
-            for record, keys in _asset_fields(project):
+            for record, keys in asset_fields(project):
                 for key in keys:
                     if record.get(key):
                         record[key] = unpack(record[key])

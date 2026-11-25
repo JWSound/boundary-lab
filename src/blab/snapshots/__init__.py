@@ -11,13 +11,8 @@ from blab.snapshots.model import (
     SnapshotList,
     SnapshotRuleError,
 )
-from blab.snapshots.store import (
-    RESTORED_INPUT_KEYS,
-    SnapshotStore,
-    StoredFile,
-    StoredInputs,
-    restored_project_payload,
-)
+from blab.snapshots.restore import RESTORED_INPUT_KEYS, restored_project_payload
+from blab.snapshots.store import SnapshotStore, StoredFile, StoredInputs
 
 __all__ = [
     "DropPosition",

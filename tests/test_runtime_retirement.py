@@ -75,6 +75,7 @@ import blab.project.migration
 import blab.project.package
 import blab.snapshots
 import blab.snapshots.model
+import blab.snapshots.restore
 import blab.snapshots.results
 import blab.snapshots.store
 import blab.system_editing
