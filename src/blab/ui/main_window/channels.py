@@ -121,9 +121,8 @@ class ChannelsMixin:
             self.channel_config_dialog.activateWindow()
             return
 
-        snapshot = self._channel_editor_snapshot()
         dialog = ChannelConfigDialog(
-            self._channel_configs_for_current_radiators() if snapshot is None else self._snapshot_channels(snapshot),
+            self._channel_editor_channels(),
             self,
             normalized_channel_correction=self.preferences.normalized_channel_correction,
             prescribed_velocity_channel_names=self.prescribed_velocity_channel_names(),
@@ -142,7 +141,11 @@ class ChannelsMixin:
         if snapshot is not None:
             self._apply_snapshot_channel_config(snapshot, channels, normalize)
             return
-        channel_config_changed = channels != self.channel_configs()
+        # Latest's settings and the project's differ after Restore inputs; Apply writes both.
+        latest = self.snapshots.snapshots.latest
+        channel_config_changed = channels != self.channel_configs() or (
+            latest is not None and channels != tuple(latest.content.channel_configs)
+        )
         valid_names = {channel.name for channel in channels}
         fallback = channels[0].name
         radiator_assignments_changed = any(radiator.channel not in valid_names for radiator in self.all_radiators())
@@ -175,6 +178,16 @@ class ChannelsMixin:
         else:
             self.solve_results_invalidated.emit("channel_config_changed")
             self.show_status(f"Channel config updated: {len(channels)} channels")
+
+    def _channel_editor_channels(self) -> tuple[ChannelConfig, ...]:
+        """What the editor opens with: the Main entry's own channel settings, the project's without Main."""
+        main = self.snapshots.displayed_entry
+        if main is None:
+            return self._channel_configs_for_current_radiators()
+        if main.is_latest:
+            # Plus defaults for the radiators' channels: Apply also writes them to the project.
+            return channels_for_solver_radiators(tuple(main.content.channel_configs), self.all_radiators())
+        return self._snapshot_channels(main)
 
     def _channel_editor_snapshot(self):
         """The Snapshot whose channel settings the editor edits (Main), or None for the project's (= Latest's)."""
