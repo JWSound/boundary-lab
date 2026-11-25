@@ -200,3 +200,46 @@ def test_plot_data_export_leaves_out_acoustic_impedance_for_a_measurement_main(m
 
     assert not main_window.plot_data_is_available("acoustic_impedance")
     assert main_window.plot_data_is_available("on_axis_frequency_response")
+
+
+def _on_axis_db(window) -> np.ndarray:
+    projection = window.prepared_live_dataset(angle_samples=13, freq_samples=12)
+    return np.asarray(projection.response.channel_on_axis_spl_db)
+
+
+def test_the_channel_editor_edits_a_measurement_main_with_voltage_disabled(main_window, tmp_path):
+    main_window._update_project_preferences(normalized_channel_correction=False)
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path, flat_target=True)
+    _tick(main_window, measurement, MAIN_COLUMN)
+    before_db = _on_axis_db(main_window)
+
+    main_window.open_channel_config()
+    dialog = main_window.channel_config_dialog
+    assert [item.text() for item in dialog.name_items] == ["main"]
+    assert dialog.normalization_check.isChecked()  # The Measurement's own flag, not the preference.
+    assert not dialog.voltage_widgets[0].isEnabled()
+    assert dialog.voltage_widgets[0].toolTip() == "Voltage plays no role in a Measurement."
+    dialog._add_channel()
+    assert not dialog.voltage_widgets[1].isEnabled()
+
+    dialog.channelsApplied.emit((ChannelConfig(name="main", level_db=-6.0),), True)
+
+    entry = main_window.snapshots.snapshots.main
+    assert entry.id == measurement.id
+    assert entry.content.channel_configs == (ChannelConfig(name="main", level_db=-6.0),)
+    np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)
+    assert main_window.channel_config_dialog is dialog
+
+    dialog.channelsApplied.emit((ChannelConfig(name="main", level_db=-6.0),), False)
+
+    entry = main_window.snapshots.snapshots.main
+    assert not entry.content.measurement.flat_target_enabled
+    assert not main_window.live_dataset.flat_target_normalization_enabled
+    assert not main_window.preferences.normalized_channel_correction
+
+    # Switching Main away and back shows the Measurement's stored settings.
+    _tick(main_window, main_window.snapshots.snapshots.latest, MAIN_COLUMN)
+    _tick(main_window, entry, MAIN_COLUMN)
+    assert not main_window.live_dataset.flat_target_normalization_enabled
+    np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)

@@ -24,6 +24,7 @@ from blab.snapshots import (
     SnapshotStore,
     StoredInputs,
 )
+from blab.snapshots.measurement import with_flat_target_enabled
 
 
 class SnapshotsController(QObject):
@@ -137,6 +138,13 @@ class SnapshotsController(QObject):
         if tuple(content.channel_configs) == tuple(channels):
             return
         self._edit(lambda: self._snapshots.replace_content(entry_id, content.with_channel_configs(tuple(channels))))
+
+    def set_measurement_flat_target(self, entry_id: str, enabled: bool) -> None:
+        """Switch a Measurement's own flat-target normalization (the channel editor on a Measurement Main)."""
+        content = self._snapshots.entry(entry_id).content
+        if content.measurement is None or content.measurement.flat_target_enabled == bool(enabled):
+            return
+        self._edit(lambda: self._snapshots.replace_content(entry_id, with_flat_target_enabled(content, enabled)))
 
     # -- groups and order --------------------------------------------------------
 
