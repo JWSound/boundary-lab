@@ -16,6 +16,7 @@ import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -71,6 +72,9 @@ from blab.ui.settings import (
 )
 from blab.ui.source_channel_config import channel_config_payload
 
+if TYPE_CHECKING:
+    from blab.ui.main_window.snapshots import SnapshotsController
+
 #: Shared by the Ath design import and export pickers.
 ATH_CONFIG_FILTER = "Ath config files (*.cfg);;All files (*)"
 
@@ -98,14 +102,14 @@ class ProjectWorkflowController(QObject):
         new_project_defaults: Callable[[], ProjectPreferencesState],
         remember_recent: Callable[[Path], None],
         forget_recent: Callable[[Path], None],
+        snapshots: SnapshotsController,
         activities: ActivityController | None = None,
         preparations=None,
         solve_session=None,
-        snapshots=None,
     ) -> None:
         super().__init__(parent)
         self._snapshots = snapshots
-        self._saved_snapshots_revision = None if snapshots is None else snapshots.revision
+        self._saved_snapshots_revision = snapshots.revision
         self._view = view
         self._inputs = inputs
         self._session = session
@@ -228,19 +232,14 @@ class ProjectWorkflowController(QObject):
         self._session.mark_clean(self.project_payload())
 
     def _current_run_id(self):
-        if self._snapshots is not None:
-            latest = self._snapshots.snapshots.latest
-            current = latest.content.results.get("solved_system") if latest is not None else None
-        else:
-            current = self._solve_session.solved_system if self._solve_session else None
+        latest = self._snapshots.snapshots.latest
+        current = latest.content.results.get("solved_system") if latest is not None else None
         return current.run_id if current else None
 
     def has_unsaved_project_changes(self) -> bool:
         packaged = self._session.path is None or self._session.path.suffix.lower() == ".blab"
         results_changed = packaged and self._include_results and self._current_run_id() != self._saved_run_id
-        snapshots_changed = (
-            packaged and self._snapshots is not None and self._snapshots.revision != self._saved_snapshots_revision
-        )
+        snapshots_changed = packaged and self._snapshots.revision != self._saved_snapshots_revision
         return results_changed or snapshots_changed or self._session.has_unsaved_changes(self.project_payload())
 
     def confirm_unsaved_project_changes(self, action: str) -> bool:
@@ -273,9 +272,8 @@ class ProjectWorkflowController(QObject):
         )
         self._include_results = True
         self._saved_run_id = None
-        if self._snapshots is not None:
-            self._snapshots.reset()
-            self._saved_snapshots_revision = self._snapshots.revision
+        self._snapshots.reset()
+        self._saved_snapshots_revision = self._snapshots.revision
         self._apply_project_preferences(defaults)
         self._geometry_store.generated_by_document_id = {}
         self._inputs.rebuild_generator_document_tabs()
@@ -306,7 +304,7 @@ class ProjectWorkflowController(QObject):
         return self._save_project_to_path(path, include_results)
 
     def _has_results(self):
-        if self._snapshots is not None and self._snapshots.snapshots.latest is not None:
+        if self._snapshots.snapshots.latest is not None:
             return True
         return (
             self._solve_session is not None
@@ -320,22 +318,14 @@ class ProjectWorkflowController(QObject):
                 from blab.project.package import write_package
 
                 include_results = self._include_results if include_results is None else include_results
-                if self._snapshots is not None:
-                    project_path = write_package(
-                        path,
-                        self.project_payload(),
-                        include_results,
-                        snapshots=self._snapshots.snapshots,
-                        store=self._snapshots.store,
-                    )
-                    self._saved_snapshots_revision = self._snapshots.revision
-                else:
-                    project_path = write_package(
-                        path,
-                        self.project_payload(),
-                        include_results,
-                        self._solve_session if self._has_results() else None,
-                    )
+                project_path = write_package(
+                    path,
+                    self.project_payload(),
+                    include_results,
+                    snapshots=self._snapshots.snapshots,
+                    store=self._snapshots.store,
+                )
+                self._saved_snapshots_revision = self._snapshots.revision
                 self._include_results = include_results
                 self._saved_run_id = self._current_run_id()
             else:
@@ -373,10 +363,6 @@ class ProjectWorkflowController(QObject):
         def read_document():
             """``(payload, include_results, results, snapshots)``; ``snapshots`` is ``(list, store)`` or None."""
             if path.suffix.lower() == ".blab":
-                if self._snapshots is None:
-                    from blab.project.package import read_package
-
-                    return (*read_package(path, with_results=True), None)
                 return _read_package_with_snapshots(path)
             return read_project_file(path), True, None, None
 
@@ -424,10 +410,9 @@ class ProjectWorkflowController(QObject):
             with self._activities.start("Opening project..."):
                 self._apply_project_payload(payload, generated_results=generated_results)
                 self._include_results = include_results
-                if self._snapshots is not None:
-                    self._snapshots.reset(*(snapshots or ()))
-                    snapshots = None
-                    self._saved_snapshots_revision = self._snapshots.revision
+                self._snapshots.reset(*(snapshots or ()))
+                snapshots = None
+                self._saved_snapshots_revision = self._snapshots.revision
                 if results is not None:
                     for key, value in results.items():
                         setattr(self._solve_session, key, value)

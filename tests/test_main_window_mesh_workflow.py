@@ -35,6 +35,7 @@ from blab.ui.main_window import (
 )
 from blab.ui.main_window.project_session import ProjectSession
 from blab.ui.main_window.project_workflow import ProjectWorkflowController
+from blab.ui.main_window.snapshots import SnapshotsController
 from repo_paths import MAIN_WINDOW_PKG
 
 
@@ -565,6 +566,7 @@ def _project_controller(monkeypatch, *, payload=None, project_preferences=None):
         new_project_defaults=ProjectPreferencesState,
         remember_recent=lambda _path: None,
         forget_recent=lambda _path: None,
+        snapshots=SnapshotsController(None, project_payload=dict),
     )
     if payload is not None:
         monkeypatch.setattr(controller, "project_payload", lambda: payload)
