@@ -73,6 +73,11 @@ class SnapshotsPanel(QWidget):
         self.delete_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
         self.delete_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.delete_action.triggered.connect(self._delete_current)
+        self.restore_action = QAction("Restore inputs", self)
+        self.restore_action.setToolTip(
+            "Replace the project's generator designs, imported meshes, physical system and channel settings"
+        )
+        self.restore_action.triggered.connect(self._restore_current)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         layout = QVBoxLayout(self)
@@ -221,6 +226,7 @@ class SnapshotsPanel(QWidget):
         main = self.controller.snapshots.main
         self.rename_action.setEnabled(entry is not None and not entry.is_latest)
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
+        self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
 
     # -- user actions ---------------------------------------------------------
 
@@ -243,6 +249,11 @@ class SnapshotsPanel(QWidget):
             self.controller.delete(entry.id)
         except SnapshotRuleError:
             self.refresh()
+
+    def _restore_current(self) -> None:
+        entry = self.current_entry()
+        if entry is not None:
+            self.controller.restore_inputs(entry.id)
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._refreshing:
@@ -276,4 +287,6 @@ class SnapshotsPanel(QWidget):
         menu = QMenu(self)
         menu.addAction(self.rename_action)
         menu.addAction(self.delete_action)
+        menu.addSeparator()
+        menu.addAction(self.restore_action)
         menu.exec(self.tree.viewport().mapToGlobal(position))

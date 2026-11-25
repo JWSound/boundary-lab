@@ -8,10 +8,17 @@ from blab.snapshots.model import (
     SnapshotList,
     SnapshotRuleError,
 )
-from blab.snapshots.store import SnapshotStore, StoredFile, StoredInputs
+from blab.snapshots.store import (
+    RESTORED_INPUT_KEYS,
+    SnapshotStore,
+    StoredFile,
+    StoredInputs,
+    restored_project_payload,
+)
 
 __all__ = [
     "MAX_OVERLAYS",
+    "RESTORED_INPUT_KEYS",
     "SnapshotContent",
     "SnapshotEntry",
     "SnapshotGroup",
@@ -20,4 +27,5 @@ __all__ = [
     "SnapshotStore",
     "StoredFile",
     "StoredInputs",
+    "restored_project_payload",
 ]

@@ -304,7 +304,11 @@ class MainWindow(
         self._apply_theme()
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
-        self.snapshots = SnapshotsController(self, project_payload=lambda: self.project_workflow.project_payload())
+        self.snapshots = SnapshotsController(
+            self,
+            project_payload=lambda: self.project_workflow.project_payload(),
+            restore_inputs=lambda entry, store: self.project_workflow.restore_snapshot_inputs(entry, store),
+        )
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
