@@ -447,3 +447,40 @@ def test_a_new_project_closes_the_open_pop_up(main_window, monkeypatch, tmp_path
     main_window.new_project()
 
     assert main_window.measurement_dialog is None
+
+
+def test_edit_keeps_a_channel_the_source_no_longer_has_with_its_own_settings(main_window, monkeypatch, tmp_path):
+    fake_solve(main_window)
+    latest = main_window.snapshots.snapshots.latest
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main"), ChannelConfig("tw", level_db=-2.0)))
+
+    def add_tweeter_without_trim(dialog) -> None:
+        tweeter = dialog.channel_row("tw")
+        monkeypatch.setattr(
+            main_window.file_dialogs, "open_files", lambda *_a, **_k: [_write_frd(tmp_path, "tw hor 0.frd")]
+        )
+        tweeter.add_files_button.click()
+        tweeter.setting_boxes[ChannelSetting.TRIM].setChecked(False)
+
+    measurement = _create_measurement(
+        main_window, monkeypatch, [_write_frd(tmp_path, "main hor 0.frd")], configure=add_tweeter_without_trim
+    )
+    main_window.snapshots.set_channel_configs(
+        measurement.id, (ChannelConfig("main"), ChannelConfig("tw", delay_ms=1.0))
+    )
+    main_window.snapshots.set_channel_configs(latest.id, (ChannelConfig("main"),))
+
+    dialog = _open_edit(main_window, measurement)
+
+    assert dialog.channel_names() == ("main", "tw")
+    row = dialog.channel_row("tw")
+    assert row.selected and _file_names(row) == ["tw hor 0.frd"]
+    trim = row.setting_boxes[ChannelSetting.TRIM]
+    assert not trim.isEnabled() and not trim.isChecked()
+    assert trim.toolTip() == f"Source '{latest.name}' no longer has channel 'tw'"
+    assert row.setting_boxes[ChannelSetting.DELAY].isEnabled()
+    dialog.create_button.click()
+
+    edited = main_window.snapshots.snapshots.entry(measurement.id).content
+    assert edited.channel_configs == (ChannelConfig("main"), ChannelConfig("tw", delay_ms=1.0))
+    assert [ref.name for ref in edited.measurement.channel("tw").files] == ["tw hor 0.frd"]

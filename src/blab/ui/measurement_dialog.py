@@ -41,6 +41,7 @@ MEASUREMENT_FILE_FILTER = "Measurements (*.frd *.txt);;All files (*)"
 NO_USABLE_FILES = "No selected channel has a usable measurement file."
 CHANNEL_LEFT_OUT = "No usable files – channel left out"
 SOURCE_GONE_TOOLTIP = "Source '{name}' no longer exists"
+CHANNEL_GONE_TOOLTIP = "Source '{name}' no longer has channel '{channel}'"
 REJECTED_COLOR = QColor("red")
 SETTING_LABELS = {
     ChannelSetting.HPF: "HPF",
@@ -202,9 +203,11 @@ class MeasurementDialog(QDialog):
     """Pick a source entry, its channels and settings, and files per channel; ``submit`` creates the result.
 
     ``submit`` raises :class:`MeasurementSetError` (shown in the dialog, which stays open) when the files
-    can't form a Measurement; otherwise the dialog closes. Edit… passes ``initial`` and, when the edited
-    Measurement's source no longer exists, the Measurement itself as ``source_gone``: it is offered as
-    "<source> (deleted)" with only its own channels, and settings it doesn't apply can't be ticked.
+    can't form a Measurement; otherwise the dialog closes. Edit… passes ``initial`` and the ``edited``
+    Measurement. While its own source is chosen, a channel of the Measurement that the source no longer has
+    keeps a row with the Measurement's own settings. When the source no longer exists (``source_gone``), the
+    Measurement itself is offered as "<source> (deleted)" with only its own channels. Either way a setting
+    the Measurement doesn't apply has no value to copy, so it can't be ticked.
     """
 
     def __init__(
@@ -217,7 +220,8 @@ class MeasurementDialog(QDialog):
         source_id: str | None = None,
         initial: MeasurementSelection | None = None,
         confirm_source_change: Callable[[SnapshotEntry], bool] | None = None,
-        source_gone: SnapshotEntry | None = None,
+        edited: SnapshotEntry | None = None,
+        source_gone: bool = False,
         title: str = "Add Measurement Data",
         submit_text: str = "Create",
         parent: QWidget | None = None,
@@ -227,7 +231,7 @@ class MeasurementDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(640, 640)
         self._sources = {entry.id: entry for entry in sources}
-        self._source_gone = source_gone
+        self._edited = edited
         self._pick_files = pick_files
         self._read_file = read_file
         self._submit = submit
@@ -240,10 +244,12 @@ class MeasurementDialog(QDialog):
         self.source_combo.setToolTip("The entry whose channels and channel settings the Measurement uses")
         for entry in sources:
             self.source_combo.addItem(entry.name, entry.id)
-        if source_gone is not None:
-            self._sources[source_gone.id] = source_gone
-            self.source_combo.insertItem(0, f"{source_gone.content.measurement.source_name} (deleted)", source_gone.id)
+        if edited is not None and source_gone:
+            self._sources[edited.id] = edited
+            self.source_combo.insertItem(0, f"{edited.content.measurement.source_name} (deleted)", edited.id)
         start_id = initial.source_id if initial is not None else source_id
+        #: The edited Measurement's own source (the Measurement itself when that is gone).
+        self._own_source_id = start_id if edited is not None else None
         index = self.source_combo.findData(start_id)
         self.source_combo.setCurrentIndex(max(index, 0))
 
@@ -318,14 +324,24 @@ class MeasurementDialog(QDialog):
         return True
 
     def _build_rows(self) -> None:
-        """One row per channel of the source; a channel of the same name keeps its selection and files."""
+        """One row per channel of the source; a channel of the same name keeps its selection and files.
+
+        While Edit… shows the Measurement's own source, the Measurement's channels the source lacks follow.
+        """
         previous = {row.name: row for row in self._rows}
         for row in self._rows:
             self._channels_layout.removeWidget(row)
             row.deleteLater()
         self._rows = []
         source = self.source
-        for channel in () if source is None else source_channel_configs(source):
+        configs = list(() if source is None else source_channel_configs(source))
+        from_source = {channel.name for channel in configs}
+        own_source = self._edited is not None and self.source_combo.currentData() == self._own_source_id
+        if own_source:
+            configs.extend(
+                channel for channel in self._edited.content.channel_configs if channel.name not in from_source
+            )
+        for channel in configs:
             row = MeasurementChannelRow(channel, self._read_file, self._channels_widget)
             row.add_files_button.clicked.connect(lambda _checked=False, row=row: self._add_files(row))
             old = previous.get(channel.name)
@@ -335,14 +351,19 @@ class MeasurementDialog(QDialog):
                 row.add_files(old.files)
             self._channels_layout.insertWidget(len(self._rows), row)
             self._rows.append(row)
-        if source is not None and source is self._source_gone:
-            self._lock_settings_without_source(source)
+        if own_source:
+            self._lock_settings_without_values(gone=source is self._edited, from_source=from_source)
 
-    def _lock_settings_without_source(self, measurement: SnapshotEntry) -> None:
-        """Without the source, a setting the Measurement stores neutral has no value to apply again."""
-        stored = measurement.content.measurement
-        tooltip = SOURCE_GONE_TOOLTIP.format(name=stored.source_name)
+    def _lock_settings_without_values(self, *, gone: bool, from_source: set[str]) -> None:
+        """A setting the Measurement stores neutral has no value to apply again without its source channel."""
+        stored = self._edited.content.measurement
         for row in self._rows:
+            if gone:
+                tooltip = SOURCE_GONE_TOOLTIP.format(name=stored.source_name)
+            elif row.name not in from_source:
+                tooltip = CHANNEL_GONE_TOOLTIP.format(name=stored.source_name, channel=row.name)
+            else:
+                continue
             channel = stored.channel(row.name)
             applied = frozenset() if channel is None else channel.applied
             for setting, box in row.setting_boxes.items():
