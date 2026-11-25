@@ -319,6 +319,7 @@ class ViewBuilderMixin:
                 for panel in (dock, dock.widget(), dock.titleBarWidget()):
                     entry.widget.install_entry_wheel(panel)
                 entry.widget.entry_selected.connect(lambda plot_id=entry.plot_id: self.redraw_isobar(plot_id))
+                entry.widget.set_hold_source(lambda plot_id=entry.plot_id: self._isobar_hold_target(plot_id))
             self.workspace.addDockWidget(Qt.RightDockWidgetArea, dock)
             if previous_plot_dock is None:
                 self.workspace.splitDockWidget(self.preview_dock, dock, Qt.Horizontal)

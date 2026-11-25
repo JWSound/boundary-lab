@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -592,6 +593,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._contour_label = None
         self._captured_contours_entry: str | None = None
         self._entries: tuple[tuple[str, str], ...] = ()
+        self._hold_source: Callable[[], tuple[str, Any] | None] | None = None
         self._updating_entries = False
         self._entry_wheel_delta = 0
         self._entry_wheel_panels: list[QWidget] = []
@@ -629,6 +631,16 @@ class IsobarCanvas(InteractivePlotCanvas):
         self.entry_selector.setVisible(bool(entries))
         self.entry_selector.adjustSize()
         self._apply_display_title()
+
+    def set_hold_source(self, source: Callable[[], tuple[str, Any] | None] | None) -> None:
+        """``source()`` gives the entry name and plot state a right-click hold shows (Overlay 1), or ``None``.
+
+        It is asked on each press, so an expensive projection is made only when the hold is used.
+        """
+        self._hold_source = source
+
+    def _hold_target(self) -> tuple[str, Any] | None:
+        return None if self._hold_source is None else self._hold_source()
 
     @property
     def selected_entry_id(self) -> str | None:

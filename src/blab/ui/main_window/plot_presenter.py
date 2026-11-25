@@ -6,6 +6,7 @@ from PySide6.QtCore import QTimer, Slot
 
 from blab.max_spl import max_spl_limits_from_payload, max_spl_limits_payload
 from blab.spinorama import compute_spinorama_from_planes
+from blab.ui.main_window.canvas_states import selected_isobar_channels
 from blab.ui.main_window.plot_controls import contour_controls
 from blab.ui.main_window_widgets import (
     PlotEntry,
@@ -299,9 +300,7 @@ class PlotPresenterMixin:
         isobar = dataset.isobar
         basis = None if isobar is None else isobar.channel_basis
         canvas.set_channel_names(() if basis is None else basis.names)
-        if basis is None:
-            return isobar
-        return isobar.select_channels(frozenset(name for name in basis.names if canvas.is_series_visible(name)))
+        return selected_isobar_channels(canvas, isobar)
 
     def _update_horizontal_plot(self, dataset: VisualizationProjection) -> None:
         self._draw_isobar(self.horizontal_plot, dataset, "horizontal_db")

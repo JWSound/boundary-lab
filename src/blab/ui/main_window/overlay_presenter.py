@@ -4,7 +4,8 @@ Each Overlay is projected from its own copy of the entry's live dataset with the
 settings (never Main's), with the presentation preferences Main uses. Projections are cached per entry
 and replaced when the entry's content or the presentation changes. The Isobar plots are not curve
 plots and take no Overlays: each one shows a single entry, Main or an Overlay, chosen in its own
-dropdown; an Overlay's Isobar plot is always drawn at final resolution.
+dropdown, and a right-click hold shows Overlay 1's; an Overlay's Isobar plot is always drawn at
+final resolution.
 """
 
 from __future__ import annotations
@@ -15,8 +16,14 @@ from PySide6.QtCore import Slot
 
 from blab.snapshots import SnapshotEntry
 from blab.snapshots.results import copy_results
-from blab.ui.plot_overlays import PlotOverlay
-from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES, IsobarCanvas
+from blab.ui.main_window.canvas_states import selected_isobar_channels
+from blab.ui.plot_overlays import HOLD_TOOLTIP, PlotOverlay
+from blab.ui.plots import (
+    FINAL_ISOBAR_ANGLE_SAMPLES,
+    FINAL_ISOBAR_FREQ_SAMPLES,
+    FINAL_ISOBAR_SHADING,
+    IsobarCanvas,
+)
 from blab.ui.result_projection import VisualizationProjection
 from blab.ui.settings import live_plot_angle_samples, live_plot_freq_samples
 
@@ -67,6 +74,7 @@ class OverlayPresenterMixin:
         self._isobar_projection_cache = {entry_id: value for entry_id, value in cache.items() if entry_id in listed}
         for plot_id in NON_CURVE_PLOTS:
             canvas = self._isobar_plot_for_id(plot_id)
+            canvas.setToolTip(HOLD_TOOLTIP if overlays else "")
             before = canvas.selected_entry_id
             canvas.set_entries(entries)
             if before is not None and canvas.selected_entry_id != before:
@@ -126,6 +134,10 @@ class OverlayPresenterMixin:
         entry = self.shown_isobar_entry(canvas)
         if entry is None:
             return main_dataset, False
+        return self._overlay_isobar_projection(entry), True
+
+    def _overlay_isobar_projection(self, entry: SnapshotEntry) -> VisualizationProjection | None:
+        """An Overlay's final-resolution projection for the Isobar plots, cached per entry."""
         options = self._projection_options(FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES)
         cache = getattr(self, "_isobar_projection_cache", {})
         cached = cache.get(entry.id)
@@ -133,7 +145,30 @@ class OverlayPresenterMixin:
             cached = (entry.content, options, self._project_entry(entry, options))
             cache[entry.id] = cached
             self._isobar_projection_cache = cache
-        return cached[2], True
+        return cached[2]
+
+    def _isobar_hold_target(self, plot_id: str) -> tuple[str, Any] | None:
+        """Overlay 1's Isobar plot state for a right-click hold, with the plot's own channel selection."""
+        controller = getattr(self, "snapshots", None)
+        overlays = () if controller is None else controller.snapshots.overlays_in_list_order()
+        if not overlays:
+            return None
+        entry = overlays[0]
+        projection = self._overlay_isobar_projection(entry)
+        canvas = self._isobar_plot_for_id(plot_id)
+        isobar = None if projection is None else selected_isobar_channels(canvas, projection.isobar)
+        if isobar is None:
+            return None
+        state = (
+            isobar.freq_hz,
+            isobar.angle_deg,
+            getattr(isobar, self._isobar_attribute(plot_id)),
+            isobar.clip_min_db,
+            isobar.clip_max_db,
+            FINAL_ISOBAR_SHADING,
+            self.preferences.isobar_contour_step_db,
+        )
+        return entry.name, state
 
     def project_entry(
         self, entry: SnapshotEntry, *, angle_samples: int | None = None, freq_samples: int | None = None
