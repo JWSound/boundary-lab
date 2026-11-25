@@ -3,7 +3,8 @@
 Each Overlay is projected from its own copy of the entry's live dataset with the entry's own channel
 settings (never Main's), with the presentation preferences Main uses. Projections are cached per entry
 and replaced when the entry's content or the presentation changes. The Isobar plots are not curve
-plots and take no Overlays.
+plots and take no Overlays: each one shows a single entry, Main or an Overlay, chosen in its own
+dropdown; an Overlay's Isobar plot is always drawn at final resolution.
 """
 
 from __future__ import annotations
@@ -15,17 +16,22 @@ from PySide6.QtCore import Slot
 from blab.snapshots import SnapshotEntry
 from blab.snapshots.results import copy_results
 from blab.ui.plot_overlays import PlotOverlay
+from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES, IsobarCanvas
 from blab.ui.result_projection import VisualizationProjection
 from blab.ui.settings import live_plot_angle_samples, live_plot_freq_samples
 
 #: Plots that are not curve plots (they choose an entry instead, ticket 07).
 NON_CURVE_PLOTS = frozenset({"horizontal_isobar", "vertical_isobar"})
 
+#: Selector key of the Main row in an Isobar plot's entry dropdown (Main's id changes on a Main switch).
+MAIN_ISOBAR_ENTRY = "main"
+
 
 class OverlayPresenterMixin:
     """Mixed into :class:`~blab.ui.main_window.window.MainWindow` beside ``PlotPresenterMixin``."""
 
     _overlay_cache: dict[str, tuple[Any, Any, dict[str, Any]]]
+    _isobar_projection_cache: dict[str, tuple[Any, Any, VisualizationProjection | None]]
 
     @Slot()
     def refresh_overlays(self) -> None:
@@ -44,6 +50,86 @@ class OverlayPresenterMixin:
         for plot_entry in self.plot_entries:
             if plot_entry.plot_id not in NON_CURVE_PLOTS:
                 plot_entry.widget.set_overlays(by_plot.get(plot_entry.plot_id, ()))
+        self.refresh_isobar_entries()
+
+    def refresh_isobar_entries(self) -> None:
+        """List Main and the Overlays in both Isobar dropdowns; redraw a plot whose entry left the list."""
+        controller = getattr(self, "snapshots", None)
+        overlays = () if controller is None else controller.snapshots.overlays_in_list_order()
+        entries = [(MAIN_ISOBAR_ENTRY, self._main_isobar_entry_name())]
+        entries.extend((entry.id, entry.name) for entry in overlays)
+        listed = {entry.id for entry in overlays}
+        cache = getattr(self, "_isobar_projection_cache", {})
+        self._isobar_projection_cache = {entry_id: value for entry_id, value in cache.items() if entry_id in listed}
+        for plot_id in NON_CURVE_PLOTS:
+            canvas = self._isobar_plot_for_id(plot_id)
+            before = canvas.selected_entry_id
+            canvas.set_entries(entries)
+            if before is not None and canvas.selected_entry_id != before:
+                self.redraw_isobar(plot_id)
+
+    def _main_isobar_entry_name(self) -> str:
+        controller = getattr(self, "snapshots", None)
+        if controller is not None and controller.solve_running:
+            return "Running solve"
+        main = None if controller is None else controller.displayed_entry
+        return "Main" if main is None else main.name
+
+    @Slot(str)
+    def redraw_isobar(self, plot_id: str) -> None:
+        """Redraw one Isobar plot with the entry chosen in its dropdown (on screen only)."""
+        plot_entry = next((item for item in self.plot_entries if item.plot_id == plot_id), None)
+        dock = self.plot_docks.get(plot_id)
+        if plot_entry is None or dock is None or dock.isHidden():
+            return
+        if self._plot_entry_is_actively_visible(plot_entry):
+            canvas = plot_entry.widget
+            if self.shown_isobar_entry(canvas) is not None:
+                self._draw_isobar(canvas, None, self._isobar_attribute(plot_id))
+            else:
+                self._redraw_main_isobar(plot_entry)
+        self.refresh_contour_controls()
+
+    def _redraw_main_isobar(self, plot_entry) -> None:
+        final = self.solve_session.use_final_isobar_resolution
+        dataset = self.prepared_live_dataset(
+            angle_samples=FINAL_ISOBAR_ANGLE_SAMPLES if final else None,
+            freq_samples=FINAL_ISOBAR_FREQ_SAMPLES if final else None,
+        )
+        if dataset is None:
+            plot_entry.widget._draw_empty()
+        else:
+            plot_entry.update(dataset)
+
+    @staticmethod
+    def _isobar_attribute(plot_id: str) -> str:
+        return "horizontal_db" if plot_id == "horizontal_isobar" else "vertical_db"
+
+    def shown_isobar_entry(self, canvas: IsobarCanvas) -> SnapshotEntry | None:
+        """The Overlay an Isobar plot shows, or ``None`` while it shows Main."""
+        entry_id = canvas.selected_entry_id
+        controller = getattr(self, "snapshots", None)
+        if controller is None or entry_id in (None, MAIN_ISOBAR_ENTRY):
+            return None
+        if not controller.snapshots.is_overlay(entry_id):
+            return None
+        return controller.snapshots.entry(entry_id)
+
+    def _isobar_dataset(
+        self, canvas: IsobarCanvas, main_dataset: VisualizationProjection | None
+    ) -> tuple[VisualizationProjection | None, bool]:
+        """The projection an Isobar plot draws, and whether it is an Overlay's (always final resolution)."""
+        entry = self.shown_isobar_entry(canvas)
+        if entry is None:
+            return main_dataset, False
+        options = self._projection_options(FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES)
+        cache = getattr(self, "_isobar_projection_cache", {})
+        cached = cache.get(entry.id)
+        if cached is None or cached[0] is not entry.content or cached[1] != options:
+            cached = (entry.content, options, self._project_entry(entry, options))
+            cache[entry.id] = cached
+            self._isobar_projection_cache = cache
+        return cached[2], True
 
     def project_entry(
         self, entry: SnapshotEntry, *, angle_samples: int | None = None, freq_samples: int | None = None

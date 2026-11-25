@@ -127,7 +127,7 @@ class DockTitleBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 2, 2, 2)
         layout.setSpacing(4)
-        label = QLabel(title)
+        self.label = label = QLabel(title)
         label.setObjectName("dockTitleBarLabel")
         for action in tool_actions:
             button = QToolButton()
@@ -157,6 +157,10 @@ class DockTitleBar(QFrame):
         for button in self.tool_buttons:
             layout.addWidget(button)
         layout.addWidget(close_button)
+
+    def set_title(self, title: str) -> None:
+        """Change the visible title (the dock keeps its window title, used by tabs and menus)."""
+        self.label.setText(title)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
         # QDockWidget lays out using sizeHint(), not setFixedHeight(); override both.

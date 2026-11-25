@@ -284,10 +284,12 @@ class PlotPresenterMixin:
             ("vertical_isobar", self.vertical_plot),
         ):
             dock = self.plot_docks.get(plot_id)
+            # An Overlay's Isobar plot is always drawn from finished results at final resolution.
+            overlay = self.shown_isobar_entry(plot) is not None
             controls = contour_controls(
-                has_live_data=self.live_dataset is not None and plot.has_selected_traces(),
-                final_resolution_active=self.solve_session.use_final_isobar_resolution,
-                final_plots_rendered=self.solve_session.final_isobar_plots_rendered,
+                has_live_data=(overlay or self.live_dataset is not None) and plot.has_selected_traces(),
+                final_resolution_active=overlay or self.solve_session.use_final_isobar_resolution,
+                final_plots_rendered=overlay or self.solve_session.final_isobar_plots_rendered,
                 plot_visible=dock is not None and not dock.isHidden(),
                 has_captured_contours=plot.has_captured_contours,
             )
@@ -426,32 +428,26 @@ class PlotPresenterMixin:
         return isobar.select_channels(frozenset(name for name in basis.names if canvas.is_series_visible(name)))
 
     def _update_horizontal_plot(self, dataset: VisualizationProjection) -> None:
-        isobar = self._selected_isobar(self.horizontal_plot, dataset)
-        if isobar is None:
-            self.horizontal_plot._draw_empty()
-            return
-        self.horizontal_plot.update_plot(
-            isobar.freq_hz,
-            isobar.angle_deg,
-            isobar.horizontal_db,
-            isobar.clip_min_db,
-            isobar.clip_max_db,
-            shading=FINAL_ISOBAR_SHADING if self.solve_session.use_final_isobar_resolution else LIVE_ISOBAR_SHADING,
-            contour_step_db=self.preferences.isobar_contour_step_db,
-        )
+        self._draw_isobar(self.horizontal_plot, dataset, "horizontal_db")
 
     def _update_vertical_plot(self, dataset: VisualizationProjection) -> None:
-        isobar = self._selected_isobar(self.vertical_plot, dataset)
+        self._draw_isobar(self.vertical_plot, dataset, "vertical_db")
+
+    def _draw_isobar(self, canvas: IsobarCanvas, dataset: VisualizationProjection | None, attribute: str) -> None:
+        """Draw the entry chosen in ``canvas``'s dropdown: Main from ``dataset``, or an Overlay."""
+        shown, overlay = self._isobar_dataset(canvas, dataset)
+        isobar = None if shown is None else self._selected_isobar(canvas, shown)
         if isobar is None:
-            self.vertical_plot._draw_empty()
+            canvas._draw_empty()
             return
-        self.vertical_plot.update_plot(
+        final = overlay or self.solve_session.use_final_isobar_resolution
+        canvas.update_plot(
             isobar.freq_hz,
             isobar.angle_deg,
-            isobar.vertical_db,
+            getattr(isobar, attribute),
             isobar.clip_min_db,
             isobar.clip_max_db,
-            shading=FINAL_ISOBAR_SHADING if self.solve_session.use_final_isobar_resolution else LIVE_ISOBAR_SHADING,
+            shading=FINAL_ISOBAR_SHADING if final else LIVE_ISOBAR_SHADING,
             contour_step_db=self.preferences.isobar_contour_step_db,
         )
 
