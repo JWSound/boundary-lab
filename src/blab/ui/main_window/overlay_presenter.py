@@ -53,10 +53,14 @@ class OverlayPresenterMixin:
         self.refresh_isobar_entries()
 
     def refresh_isobar_entries(self) -> None:
-        """List Main and the Overlays in both Isobar dropdowns; redraw a plot whose entry left the list."""
+        """List Main and the Overlays in both Isobar dropdowns; redraw a plot whose entry left the list.
+
+        Without results (no Main and no running solve) the list is empty and the dropdowns hide.
+        """
         controller = getattr(self, "snapshots", None)
         overlays = () if controller is None else controller.snapshots.overlays_in_list_order()
-        entries = [(MAIN_ISOBAR_ENTRY, self._main_isobar_entry_name())]
+        has_results = controller is not None and (controller.solve_running or controller.snapshots.main is not None)
+        entries = [(MAIN_ISOBAR_ENTRY, self._main_isobar_entry_name())] if has_results else []
         entries.extend((entry.id, entry.name) for entry in overlays)
         listed = {entry.id for entry in overlays}
         cache = getattr(self, "_isobar_projection_cache", {})

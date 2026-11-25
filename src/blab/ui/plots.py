@@ -609,7 +609,10 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._draw_empty()
 
     def set_entries(self, entries) -> None:
-        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed."""
+        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed.
+
+        The dropdown shows whenever an entry is listed (Main alone too) and hides for an empty list.
+        """
         entries = tuple((str(entry_id), str(name)) for entry_id, name in entries)
         if entries == self._entries:
             return
@@ -623,7 +626,7 @@ class IsobarCanvas(InteractivePlotCanvas):
             self.entry_selector.setCurrentIndex(ids.index(previous) if previous in ids else (0 if entries else -1))
         finally:
             self._updating_entries = False
-        self.entry_selector.setVisible(len(entries) > 1)
+        self.entry_selector.setVisible(bool(entries))
         self.entry_selector.adjustSize()
         self._apply_display_title()
 

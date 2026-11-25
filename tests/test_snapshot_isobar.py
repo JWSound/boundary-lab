@@ -152,3 +152,19 @@ def test_png_export_title_names_the_overlay_shown(main_window, tmp_path, monkeyp
     np.testing.assert_allclose(
         main_window.horizontal_plot._mesh_values_db, _isobar_db(main_window, wide, "horizontal_db"), atol=1e-5
     )
+
+
+def test_the_dropdown_lists_main_alone_whenever_there_are_results(main_window, monkeypatch) -> None:
+    _show_isobars(main_window, monkeypatch)
+    horizontal = main_window.horizontal_plot
+    assert horizontal.entry_selector.isHidden()
+
+    fake_solve(main_window)
+
+    latest = main_window.snapshots.snapshots.latest
+    for canvas in (horizontal, main_window.vertical_plot):
+        assert not canvas.entry_selector.isHidden()
+        assert _names(canvas) == [latest.name]
+
+    main_window.snapshots.reset()  # what a new project does to the list
+    assert horizontal.entry_selector.isHidden()
