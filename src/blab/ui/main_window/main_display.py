@@ -77,9 +77,13 @@ class MainDisplayMixin:
         return f"Measurement '{measurement.name}' has no {what} data"
 
     def observation_plane_message(self) -> str | None:
-        """Why the observation planes stay empty: Main is a Compact snapshot without field data."""
+        """Why the observation planes stay empty: Main is a Compact snapshot or a Measurement, without field data."""
         entry = self.snapshots.displayed_entry
-        if entry is None or not entry.content.compact:
+        if entry is None:
+            return None
+        if entry.is_measurement:
+            return f"Main '{entry.name}' is a Measurement without field data; observation planes need a Full snapshot."
+        if not entry.content.compact:
             return None
         return f"Main '{entry.name}' is a Compact snapshot without field data; observation planes need a Full snapshot."
 

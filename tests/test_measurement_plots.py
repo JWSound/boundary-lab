@@ -176,3 +176,16 @@ def test_spherical_spin_notes_that_a_measurement_uses_the_plane_estimate(main_wi
     assert spinorama.notice == note
     _tick(main_window, main_window.snapshots.snapshots.latest, MAIN_COLUMN)
     assert spinorama.notice is None
+
+
+def test_observation_planes_stay_empty_for_a_measurement_main(main_window, tmp_path):
+    fake_solve(main_window)
+    measurement = _measurement(main_window, tmp_path)
+    preview = main_window.preview
+
+    _tick(main_window, measurement, MAIN_COLUMN)
+
+    assert preview.observation_plane_results is None
+    assert preview.observation_plane_message == (
+        "Main 'Garage' is a Measurement without field data; observation planes need a Full snapshot."
+    )
