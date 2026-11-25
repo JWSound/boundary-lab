@@ -121,11 +121,19 @@ class ChannelsMixin:
             self.channel_config_dialog.activateWindow()
             return
 
+        measurement = self.displayed_measurement()
+        if measurement is None:
+            normalized = self.preferences.normalized_channel_correction
+            voltage_disabled_reason = None
+        else:
+            normalized = measurement.content.measurement.flat_target_enabled
+            voltage_disabled_reason = "Voltage plays no role in a Measurement."
         dialog = ChannelConfigDialog(
             self._channel_editor_channels(),
             self,
-            normalized_channel_correction=self.preferences.normalized_channel_correction,
+            normalized_channel_correction=normalized,
             prescribed_velocity_channel_names=self.prescribed_velocity_channel_names(),
+            voltage_disabled_reason=voltage_disabled_reason,
         )
         self.channel_config_dialog = dialog
         dialog.channelsApplied.connect(self._apply_channel_config)
@@ -208,6 +216,9 @@ class ChannelsMixin:
 
     def _apply_snapshot_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
         """Change only the Main Snapshot's channel settings and re-synthesize its curves; inputs stay untouched."""
+        if entry.is_measurement:
+            self._apply_measurement_channel_config(entry, channels, normalize)
+            return
         channel_config_changed = channels != tuple(entry.content.channel_configs)
         normalization_changed = normalize != self.preferences.normalized_channel_correction
         if not (channel_config_changed or normalization_changed):
@@ -228,6 +239,24 @@ class ChannelsMixin:
             self.show_status(f"Channel config of '{entry.name}' updated: {len(channels)} channels; plots resynthesized")
         else:
             self.show_status(f"Channel config of '{entry.name}' updated: {len(channels)} channels")
+
+    def _apply_measurement_channel_config(self, entry, channels: tuple[ChannelConfig, ...], normalize: bool) -> None:
+        """Change the Main Measurement's channel settings and its own flat-target switch; preferences stay."""
+        channel_config_changed = channels != tuple(entry.content.channel_configs)
+        normalization_changed = normalize != entry.content.measurement.flat_target_enabled
+        if not (channel_config_changed or normalization_changed):
+            self.show_status("Channel config unchanged")
+            return
+        if normalization_changed:
+            self.snapshots.set_measurement_flat_target(entry.id, normalize)
+        if channel_config_changed:
+            self.snapshots.set_channel_configs(entry.id, channels)
+        live = self.live_dataset
+        if live is not None:
+            live.flat_target_normalization_enabled = bool(normalize)
+            live.set_channel_synthesis(channels)
+            self._refresh_channel_responses()
+        self.show_status(f"Channel config of '{entry.name}' updated: {len(channels)} channels; plots resynthesized")
 
     def _refresh_channel_responses(self) -> None:
         self.refresh_plots()

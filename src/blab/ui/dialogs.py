@@ -833,13 +833,16 @@ class ChannelConfigDialog(QDialog):
         embedded: bool = False,
         normalized_channel_correction: bool = False,
         prescribed_velocity_channel_names: frozenset[str] = frozenset(),
+        voltage_disabled_reason: str | None = None,
     ):
+        """``voltage_disabled_reason`` disables every channel's voltage (a Measurement), saying why."""
         super().__init__(parent)
         self.setWindowTitle("Channel Config")
         self.setAttribute(Qt.WA_DeleteOnClose, not embedded)
         self._embedded = bool(embedded)
         self._channels = list(channels) or [ChannelConfig(name="main")]
         self._prescribed_velocity_channel_names = frozenset(prescribed_velocity_channel_names)
+        self._voltage_disabled_reason = voltage_disabled_reason
 
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
@@ -925,9 +928,11 @@ class ChannelConfigDialog(QDialog):
         voltage_spin.setSingleStep(0.1)
         voltage_spin.setSuffix(" V")
         voltage_spin.setValue(float(channel.voltage_v))
-        voltage_editable = channel.name not in self._prescribed_velocity_channel_names
-        voltage_spin.setEnabled(voltage_editable)
-        if not voltage_editable:
+        if self._voltage_disabled_reason is not None:
+            voltage_spin.setEnabled(False)
+            voltage_spin.setToolTip(self._voltage_disabled_reason)
+        elif channel.name in self._prescribed_velocity_channel_names:
+            voltage_spin.setEnabled(False)
             voltage_spin.setToolTip(
                 "Voltage is unavailable because this channel contains a prescribed-velocity source."
             )

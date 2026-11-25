@@ -240,11 +240,68 @@ class InteractivePlotCanvas(FigureCanvas):
         self._crosshair_background = None
         self._empty_plot_pending = False
         self._redraw_on_show = False
+        self._empty_message: str | None = None
+        self._notice: str | None = None
+        self._text_artists: tuple[Any, ...] = ()
         super().__init__(figure)
         self._connect_interaction_events()
 
+    @property
+    def empty_message(self) -> str | None:
+        """Why the plot shows no Main data (centred over the plot), until data is drawn again."""
+        return self._empty_message
+
+    @property
+    def notice(self) -> str | None:
+        """A note shown in the plot's corner beside its data, until replaced."""
+        return self._notice
+
+    def set_notice(self, notice: str | None) -> None:
+        if notice == self._notice:
+            return
+        self._notice = notice
+        self.draw_idle()
+
+    def _sync_text_artists(self) -> None:
+        """(Re)add the empty message and notice: clearing the axes for a redraw removes every text."""
+        for artist in self._text_artists:
+            if artist.axes is not None and artist in artist.axes.texts:
+                artist.remove()
+        artists = []
+        if self._empty_message is not None and self._hold is None:
+            artists.append(
+                self.axes.text(
+                    0.5,
+                    0.5,
+                    self._empty_message,
+                    transform=self.axes.transAxes,
+                    ha="center",
+                    va="center",
+                    wrap=True,
+                    color="#606060",
+                    zorder=10,
+                )
+            )
+        if self._notice is not None:
+            artists.append(
+                self.axes.text(
+                    0.01,
+                    0.01,
+                    self._notice,
+                    transform=self.axes.transAxes,
+                    ha="left",
+                    va="bottom",
+                    fontsize="small",
+                    color="#606060",
+                    zorder=10,
+                )
+            )
+        self._text_artists = tuple(artists)
+
     def clear_for_solve(self) -> None:
         """Discard current data now, rebuilding hidden axes only when needed."""
+        self._empty_message = None
+        self._notice = None
         self._crosshair_visible = False
         self._crosshair_dragging = False
         if self._is_render_visible():
@@ -254,10 +311,17 @@ class InteractivePlotCanvas(FigureCanvas):
             self._empty_plot_pending = True
             self._redraw_on_show = True
 
-    def show_empty(self, *, only_if_drawn: bool = False) -> None:
-        """Draw the plot without data; ``only_if_drawn`` skips a plot that shows no curves already."""
-        if only_if_drawn and getattr(self, "_plot_state", None) is None:
+    def show_empty(self, *, only_if_drawn: bool = False, message: str | None = None) -> None:
+        """Draw the plot without data; ``only_if_drawn`` skips a plot that shows no curves already.
+
+        A ``message`` says why the plot is empty; it stays until data is drawn (Overlays stay drawn under it).
+        """
+        if only_if_drawn and message is None and getattr(self, "_plot_state", None) is None:
+            if self._empty_message is not None:
+                self._empty_message = None
+                self.draw_idle()
             return
+        self._empty_message = message
         self._draw_empty()
 
     def _reset_plot_data(self) -> None:
@@ -289,12 +353,14 @@ class InteractivePlotCanvas(FigureCanvas):
 
     def draw(self, *args, **kwargs):
         self._ensure_empty_plot()
+        self._sync_text_artists()
         self._redraw_on_show = False
         return super().draw(*args, **kwargs)
 
     def print_figure(self, *args, **kwargs):
         # Figure.savefig routes through this method, even for hidden canvases.
         self._ensure_empty_plot()
+        self._sync_text_artists()
         title = self.axes.title
         was_visible = title.get_visible()
         title.set_visible(True)
@@ -413,6 +479,9 @@ class InteractivePlotCanvas(FigureCanvas):
 
     def _defer_current_plot_state(self, state: Any) -> bool:
         self._ensure_empty_plot()
+        if self._hold is None:
+            # New data for the plot itself (not a right-click hold drawing Overlay 1 in its place).
+            self._empty_message = None
         if self._hold is None or not self._hold.shown:
             return False
         self._hold = replace(self._hold, restore_plot=state)

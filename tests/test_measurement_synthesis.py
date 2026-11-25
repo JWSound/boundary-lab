@@ -166,6 +166,14 @@ def test_projection_uses_the_measurements_own_flat_target_reference_angle_not_th
     )
 
 
+def test_isobars_normalize_to_the_measurements_own_reference_angle_not_the_preference(tmp_path):
+    measured = _project(_measure(tmp_path, reference_angle=30.0), _options(reference_angle=0.0))
+    solve_at_30 = ResultProjectionService().prepare(_solve(flat_target=True), CHANNELS, _options(30.0))
+
+    np.testing.assert_allclose(measured.isobar.horizontal_db, solve_at_30.isobar.horizontal_db, atol=0.05)
+    np.testing.assert_allclose(measured.isobar.vertical_db, solve_at_30.isobar.vertical_db, atol=0.05)
+
+
 def test_deselected_settings_are_stored_neutral(tmp_path):
     applied = {"woofer": frozenset(), "tweeter": frozenset({ChannelSetting.HPF, ChannelSetting.DELAY})}
 
