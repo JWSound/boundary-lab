@@ -161,7 +161,6 @@ class SolveWorkflowController(QObject):
         if self._snapshots is not None:
             self._snapshots.capture_solve_inputs()
         self._plots.clear_plots()
-        self._plots.apply_last_completed_comparison()
         self._view.set_balloon_plot_available(False)
         self._view.set_workflow_phase(OperationPhase.RUNNING)
         self._view.set_plot_exports_available(False)
@@ -841,14 +840,11 @@ class SolveWorkflowController(QObject):
             refreshed_dataset = None
             if self._read_preferences().live_plot_streaming or solve_completed:
                 refreshed_dataset = self._plots.refresh_plots()
-            if solve_completed:
-                if refreshed_dataset is None:
-                    refreshed_dataset = self._plots.prepared_live_dataset(
-                        angle_samples=FINAL_ISOBAR_ANGLE_SAMPLES,
-                        freq_samples=FINAL_ISOBAR_FREQ_SAMPLES,
-                    )
-                if refreshed_dataset is not None:
-                    session.last_completed_visualization = refreshed_dataset.snapshot()
+            if solve_completed and refreshed_dataset is None:
+                refreshed_dataset = self._plots.prepared_live_dataset(
+                    angle_samples=FINAL_ISOBAR_ANGLE_SAMPLES,
+                    freq_samples=FINAL_ISOBAR_FREQ_SAMPLES,
+                )
             session.final_isobar_plots_rendered = (
                 solve_completed and not interior_fem and bool(self._plots.visible_isobar_plots())
             )

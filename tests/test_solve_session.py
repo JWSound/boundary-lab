@@ -79,7 +79,6 @@ def test_a_fresh_session_holds_nothing() -> None:
     session = SolveSession()
 
     assert session.live_dataset is None
-    assert session.last_completed_visualization is None
     assert session.use_final_isobar_resolution is False
     assert session.final_isobar_plots_rendered is False
 
@@ -127,26 +126,6 @@ def test_beginning_a_run_discards_the_previous_results() -> None:
     assert session.use_final_isobar_resolution is False
     assert session.final_isobar_plots_rendered is False
     assert session.has_solved_data() is False
-
-
-def test_beginning_a_run_keeps_the_comparison_overlay() -> None:
-    """The whole point of the overlay is to survive into the next solve."""
-    previous = object()
-    session = SolveSession(live_dataset=_Dataset(solved_count=12), last_completed_visualization=previous)
-
-    session.begin()
-
-    assert session.last_completed_visualization is previous
-
-
-def test_forgetting_the_comparison_leaves_the_live_run_alone() -> None:
-    running = _Dataset(solved_count=3)
-    session = SolveSession(live_dataset=running, last_completed_visualization=object())
-
-    session.forget_comparison()
-
-    assert session.last_completed_visualization is None
-    assert session.live_dataset is running
 
 
 def test_final_resolution_flags_are_independent() -> None:

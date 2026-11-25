@@ -68,7 +68,7 @@ class GroupDelayCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -85,14 +85,6 @@ class GroupDelayCanvas(RawCoordinatePlotCanvas):
 
     def _format_crosshair_y(self, value: float) -> str:
         return f"{value:.3g} ms"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        trace_names: np.ndarray,
-        group_delay_ms: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, trace_names, group_delay_ms))
 
     @staticmethod
     def _normalized_plot_state(

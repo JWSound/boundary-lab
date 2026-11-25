@@ -60,3 +60,11 @@ def fake_solve(
             )
         )
     workflow._on_solve_finished(SolveCompletion(phase, len(frequencies), len(FREQUENCIES_HZ), elapsed_s=1.0))
+
+
+def drop_previous_snapshot(window) -> None:
+    """Delete the Previous snapshot a second solve leaves, for tests about other list behaviour."""
+
+    for entry in window.snapshots.snapshots.entries_in_list_order():
+        if entry.previous:
+            window.snapshots.delete(entry.id)

@@ -88,7 +88,7 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
         self._phase_available = False
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
         self.show_phase_action.setEnabled(False)
 
@@ -110,15 +110,6 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} deg"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        channel_names: np.ndarray,
-        magnitude_ohm: np.ndarray,
-        phase_deg: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, channel_names, magnitude_ohm, phase_deg))
 
     @staticmethod
     def _normalized_plot_state(

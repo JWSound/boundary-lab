@@ -98,8 +98,6 @@ class StateSyncMixin:
             if reason not in _RESULTS_FOLLOW_INPUTS:
                 # Changed inputs don't touch Latest or the Snapshots: the plots keep showing Main.
                 self._display_main()
-        if policy.clear_comparison_history:
-            self.clear_comparison_history()
 
     def _has_solved_data(self) -> bool:
         return self._solve_session().has_solved_data()

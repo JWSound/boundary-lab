@@ -124,10 +124,9 @@ def test_canvas_selection_survives_refresh_and_is_independent(qapp):
         vertical.close()
 
 
-def test_main_window_selection_updates_plot_export_and_previous_solve(main_window, monkeypatch, tmp_path):
+def test_main_window_selection_updates_plot_and_export(main_window, monkeypatch, tmp_path):
     dataset, projection = make_projection()
     main_window.live_dataset = dataset
-    main_window.solve_session.last_completed_visualization = projection.snapshot()
     monkeypatch.setattr(main_window, "channel_configs", lambda: dataset.channel_configs)
     monkeypatch.setattr(main_window, "prepared_live_dataset", lambda **_kwargs: projection)
     monkeypatch.setattr(main_window, "_plot_entry_is_actively_visible", lambda _entry: True)
@@ -147,13 +146,11 @@ def test_main_window_selection_updates_plot_export_and_previous_solve(main_windo
     expected = projection.isobar.select_channels(frozenset(["LF"]))
     np.testing.assert_allclose(horizontal._mesh_values_db, expected.horizontal_db)
     np.testing.assert_allclose(vertical._mesh_values_db, projection.isobar.vertical_db)
-    np.testing.assert_allclose(horizontal._comparison_plot[2], expected.horizontal_db)
     main_window.preferences.horizontal_normalization_angle = 0
     main_window._write_plot_data("horizontal_isobar", tmp_path)
     np.testing.assert_allclose(np.loadtxt(tmp_path / "H 90.txt")[:, 1], -6.0206, atol=0.001)
     horizontal._series_actions["LF"].trigger()
     assert horizontal._mesh_values_db is None
-    assert horizontal._comparison_plot is None
     assert not main_window.export_plot_data_actions["horizontal_isobar"].isEnabled()
     horizontal._series_actions["LF"].trigger()
     np.testing.assert_allclose(horizontal._mesh_values_db, expected.horizontal_db)

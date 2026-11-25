@@ -57,13 +57,9 @@ class SolveInvalidationReason(StrEnum):
 @dataclass(frozen=True)
 class SolveInvalidationPolicy:
     clear_solve_results: bool = True
-    clear_comparison_history: bool = False
 
 
-_POLICIES = {
-    SolveInvalidationReason.NEW_PROJECT: SolveInvalidationPolicy(clear_comparison_history=True),
-    SolveInvalidationReason.PROJECT_LOADED: SolveInvalidationPolicy(clear_comparison_history=True),
-}
+_POLICIES: dict[SolveInvalidationReason, SolveInvalidationPolicy] = {}
 
 
 def solve_invalidation_policy(reason: str | SolveInvalidationReason) -> SolveInvalidationPolicy:

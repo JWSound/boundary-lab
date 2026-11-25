@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from matplotlib.backend_bases import MouseButton
 from matplotlib.colors import to_hex
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -254,3 +256,65 @@ def test_every_traces_menu_hides_a_series_for_main_and_every_overlay(plot_id) ->
     assert any(curve.visible for curve in canvas.overlay_curves() if curve.key == "LF")
     canvas._series_actions["HF"].setChecked(True)
     assert all(curve.visible for curve in hidden if not curve.phase)
+
+
+def _right_click(canvas, *, press: bool) -> None:
+    event = SimpleNamespace(inaxes=canvas.axes, button=MouseButton.RIGHT, xdata=1000.0, ydata=0.0, dblclick=False)
+    (canvas._on_hold_button_press if press else canvas._on_hold_button_release)(event)
+
+
+def _main_ydata(canvas) -> list[np.ndarray]:
+    return [np.asarray(line.get_ydata(), dtype=float) for line in _main_lines(canvas)]
+
+
+@pytest.mark.parametrize("plot_id", sorted(CURVE_CANVASES))
+def test_right_click_hold_shows_overlay_1_as_main_and_hides_the_other_overlays(plot_id) -> None:
+    factory, state = CURVE_CANVASES[plot_id]
+    canvas = factory()
+    titles: list[str] = []
+    canvas.displayed_title_changed.connect(titles.append)
+    _draw_main(canvas, state(("LF", "HF"), 80.0))
+    main = _main_ydata(canvas)
+    first, second = state(("HF",), 70.0), state(("LF",), 60.0)
+    canvas.set_overlays((PlotOverlay("First", "dashed", first), PlotOverlay("Second", "dotted", second)))
+    reference = factory()
+    _draw_main(reference, first)
+    assert "Overlay 1" in canvas.toolTip()
+
+    _right_click(canvas, press=True)
+
+    held = _main_ydata(canvas)
+    assert len(held) == len(_main_ydata(reference))
+    for actual, expected in zip(held, _main_ydata(reference), strict=True):
+        np.testing.assert_allclose(actual, expected)
+    assert canvas.overlay_curves() == ()
+    assert "Second" not in _figure_legend_texts(canvas)
+    assert canvas.axes.get_title() == f"{canvas.title} – First"
+    assert titles == [f"{canvas.title} – First"]
+
+    _right_click(canvas, press=False)
+
+    for actual, expected in zip(_main_ydata(canvas), main, strict=True):
+        np.testing.assert_allclose(actual, expected)
+    assert {curve.entry for curve in canvas.overlay_curves()} == {"First", "Second"}
+    assert canvas.axes.get_title() == canvas.title
+    assert titles[-1] == canvas.title
+
+
+def test_hold_keeps_main_updates_for_release_and_does_nothing_without_overlays() -> None:
+    canvas = OnAxisResponseCanvas()
+    canvas.update_plot(*_on_axis_state(("LF",), 80.0))
+    _right_click(canvas, press=True)
+    assert canvas.axes.get_title() == canvas.title
+    assert canvas.toolTip() == ""
+
+    canvas.set_overlays((PlotOverlay("Old", "dashed", _on_axis_state(("LF",), 70.0)),))
+    _right_click(canvas, press=True)
+    canvas.update_plot(*_on_axis_state(("LF",), 90.0))
+    assert canvas.axes.get_title() == "On-Axis Frequency Response – Old"
+    canvas._on_figure_leave(SimpleNamespace())
+
+    assert canvas.axes.get_title() == canvas.title
+    sum_line = next(line for line in _main_lines(canvas) if line.get_label() == "Sum")
+    assert np.allclose(sum_line.get_ydata(), 90.0)
+    assert [curve.entry for curve in canvas.overlay_curves()] == ["Old", "Old"]

@@ -21,16 +21,6 @@ from blab.ui.group_delay_plot import GroupDelayCanvas
 from blab.ui.main_window import MainWindow
 from blab.ui.max_spl_plot import MaxSplCanvas
 from blab.ui.plots import ImpedanceCanvas, IsobarCanvas, OnAxisResponseCanvas, PlotAxisLimits, SpinoramaCanvas
-from blab.ui.result_projection import (
-    ElectricalImpedanceProjection,
-    ExcursionProjection,
-    GroupDelayProjection,
-    ImpedanceProjection,
-    IsobarProjection,
-    MaxSplProjection,
-    PolarResponseProjection,
-    VisualizationProjection,
-)
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -67,9 +57,8 @@ def test_hidden_solve_reset_discards_state_and_defers_axes(kind, materialize, mo
         limits = PlotAxisLimits(100, 10000, -30, 10)
         canvas.set_axis_limits(limits)
         previous = canvas._current_plot_state()
-        canvas._set_comparison_plot_state(previous)
-        canvas._comparison_active = True
-        canvas._comparison_restore_plot = previous
+        canvas._hold_active = True
+        canvas._hold_restore_plot = previous
         canvas._crosshair_visible = True
         old_artists = [
             artist for axes in canvas.figure.axes for artist in (*axes.lines, *axes.images, *axes.collections)
@@ -82,10 +71,9 @@ def test_hidden_solve_reset_discards_state_and_defers_axes(kind, materialize, mo
         _APP.processEvents()
         assert rebuild.call_count == 0
         assert canvas._current_plot_state() is None
-        assert not canvas._comparison_active
-        assert canvas._comparison_restore_plot is None
+        assert not canvas._hold_active
+        assert canvas._hold_restore_plot is None
         assert not canvas._crosshair_visible
-        assert canvas._comparison_plot is previous
 
         if materialize == "show":
             canvas.show()
@@ -162,7 +150,7 @@ def test_tab_covered_plot_defers_reset_until_activated(monkeypatch):
         window.deleteLater()
 
 
-def test_deferred_isobar_reset_preserves_captured_contours_and_comparison():
+def test_deferred_isobar_reset_preserves_captured_contours():
     canvas = IsobarCanvas("Horizontal")
     try:
         freqs = np.asarray([100, 1000, 10000])
@@ -171,14 +159,9 @@ def test_deferred_isobar_reset_preserves_captured_contours_and_comparison():
         canvas.update_plot(freqs, angles, values, -30, 0)
         assert canvas.capture_contours()
         captured = canvas._captured_contours
-        canvas.set_comparison_plot(freqs, angles, values, -30, 0)
         canvas.clear_for_solve()
         assert canvas._captured_contours is captured
         canvas.update_plot(freqs, angles, values - 3, -30, 0)
-        canvas._on_comparison_button_press(_mouse_event(canvas.axes, MouseButton.RIGHT))
-        assert canvas._comparison_active
-        np.testing.assert_array_equal(canvas._mesh_values_db, values)
-        canvas._on_comparison_button_release(_mouse_event(canvas.axes, MouseButton.RIGHT))
         np.testing.assert_array_equal(canvas._mesh_values_db, values - 3)
         assert canvas._captured_contours is captured
     finally:
@@ -657,185 +640,6 @@ def test_spinorama_crosshair_reports_both_raw_y_axes_and_restores_title() -> Non
     assert canvas._crosshair_freq_label.get_text() == "1 kHz"
     assert canvas._crosshair_y_label.get_text().endswith("dB SPL")
     assert canvas._crosshair_secondary_label.get_text() == "5.0 dB DI"
-
-
-def test_isobar_comparison_restores_title_and_latest_deferred_live_update() -> None:
-    canvas = IsobarCanvas("Horizontal Isobar")
-    freqs = np.asarray([100.0, 1000.0], dtype=np.float32)
-    angles = np.asarray([-90.0, 90.0], dtype=np.float32)
-    current = np.asarray([[-3.0, -2.0], [-1.0, 0.0]], dtype=np.float32)
-    previous = current - 3.0
-    latest = current + 2.0
-    canvas.update_plot(freqs, angles, current, -30.0, 0.0, shading="gouraud")
-    canvas.set_comparison_plot(freqs, angles, previous, -30.0, 0.0, shading="gouraud")
-
-    canvas._on_comparison_button_press(_mouse_event(canvas.axes, MouseButton.RIGHT))
-    assert canvas.axes.get_title() == "Horizontal Isobar - Previous Solve"
-    np.testing.assert_allclose(canvas._mesh_values_db, previous)
-
-    canvas.update_plot(freqs, angles, latest, -30.0, 0.0, shading="gouraud")
-    np.testing.assert_allclose(canvas._mesh_values_db, previous)
-    canvas._on_comparison_button_release(_mouse_event(canvas.axes, MouseButton.RIGHT))
-
-    assert canvas.axes.get_title() == "Horizontal Isobar"
-    assert canvas._comparison_active is False
-    np.testing.assert_allclose(canvas._mesh_values_db, np.clip(latest, -30.0, 0.0))
-
-
-def test_remaining_plots_restore_current_solve_when_comparison_ends() -> None:
-    freqs = np.asarray([100.0, 1000.0, 10000.0], dtype=np.float32)
-    names = np.asarray(["HF"])
-
-    impedance = ImpedanceCanvas()
-    impedance.update_plot(freqs, names, np.asarray([[1.0, 2.0, 3.0]]), np.asarray([[0.0, 1.0, 0.0]]))
-    impedance.set_comparison_plot(
-        freqs,
-        names,
-        np.asarray([[4.0, 5.0, 6.0]]),
-        np.asarray([[3.0, 2.0, 1.0]]),
-    )
-    impedance._on_comparison_button_press(_mouse_event(impedance.axes, MouseButton.RIGHT))
-    np.testing.assert_allclose(impedance._lines[0].get_ydata(), [4.0, 5.0, 6.0])
-    impedance._on_comparison_button_release(_mouse_event(impedance.axes, MouseButton.RIGHT))
-    assert impedance.axes.get_title() == "Acoustic Impedance"
-    np.testing.assert_allclose(impedance._lines[0].get_ydata(), [1.0, 2.0, 3.0])
-
-    electrical = ElectricalImpedanceCanvas()
-    electrical.update_plot(
-        freqs,
-        names,
-        np.asarray([[4.0, 8.0, 6.0]]),
-        np.asarray([[10.0, 20.0, 30.0]]),
-    )
-    electrical.set_comparison_plot(
-        freqs,
-        names,
-        np.asarray([[5.0, 9.0, 7.0]]),
-        np.asarray([[20.0, 30.0, 40.0]]),
-    )
-    electrical._on_comparison_button_press(_mouse_event(electrical.axes, MouseButton.RIGHT))
-    np.testing.assert_allclose(electrical._lines[0].get_ydata(), [5.0, 9.0, 7.0])
-    electrical._on_comparison_button_release(_mouse_event(electrical.axes, MouseButton.RIGHT))
-    assert electrical.axes.get_title() == "Electrical Impedance"
-    np.testing.assert_allclose(electrical._lines[0].get_ydata(), [4.0, 8.0, 6.0])
-
-    group_delay = GroupDelayCanvas()
-    group_delay.update_plot(freqs, names, np.asarray([[1.0, 2.0, 3.0]]))
-    group_delay.set_comparison_plot(freqs, names, np.asarray([[4.0, 5.0, 6.0]]))
-    group_delay._on_comparison_button_press(_mouse_event(group_delay.axes, MouseButton.RIGHT))
-    np.testing.assert_allclose(group_delay._lines["HF"].get_ydata(), [4.0, 5.0, 6.0])
-    group_delay._on_comparison_button_release(_mouse_event(group_delay.axes, MouseButton.RIGHT))
-    assert group_delay.axes.get_title() == "Group Delay"
-    np.testing.assert_allclose(group_delay._lines["HF"].get_ydata(), [1.0, 2.0, 3.0])
-
-    angles = np.asarray([-10.0, 0.0, 10.0], dtype=np.float32)
-    current_response = np.asarray([[80.0, 81.0, 80.0], [82.0, 83.0, 82.0], [84.0, 85.0, 84.0]])
-    on_axis = OnAxisResponseCanvas()
-    on_axis.update_plot(freqs, angles, current_response)
-    on_axis.set_comparison_plot(freqs, angles, current_response - 10.0)
-    on_axis._on_comparison_button_press(_mouse_event(on_axis.axes, MouseButton.RIGHT))
-    np.testing.assert_allclose(on_axis._lines[0].get_ydata(), [71.0, 73.0, 75.0])
-    on_axis._on_figure_leave(SimpleNamespace())
-    assert on_axis.axes.get_title() == "On-Axis Frequency Response"
-    np.testing.assert_allclose(on_axis._lines[0].get_ydata(), [81.0, 83.0, 85.0])
-
-    spinorama = SpinoramaCanvas()
-    spinorama.update_curves(_spinorama_curves())
-    spinorama._set_comparison_plot_state(_spinorama_curves(-5.0))
-    spinorama._on_comparison_button_press(_mouse_event(spinorama.di_axes, MouseButton.RIGHT))
-    assert spinorama.axes.get_title() == "Spinorama - Previous Solve"
-    np.testing.assert_allclose(spinorama._spl_lines["On Axis"].get_ydata(), [-5.0, -5.0, -5.0])
-    spinorama._on_comparison_button_release(_mouse_event(spinorama.di_axes, MouseButton.RIGHT))
-    assert spinorama.axes.get_title() == "Spinorama"
-    np.testing.assert_allclose(spinorama._spl_lines["On Axis"].get_ydata(), [0.0, 0.0, 0.0])
-
-
-def test_main_window_distributes_previous_projection_to_every_plot() -> None:
-    class PlotRecorder:
-        def __init__(self):
-            self.calls = []
-
-        def clear_comparison_plot(self):
-            self.calls.clear()
-
-        def set_comparison_plot(self, *args, **kwargs):
-            self.calls.append((args, kwargs))
-
-    freqs = np.asarray([100.0, 1000.0], dtype=np.float32)
-    angles = np.asarray([-90.0, 90.0], dtype=np.float32)
-    isobar = IsobarProjection(freqs, angles, np.zeros((2, 2)), np.ones((2, 2)), -30.0, 0.0)
-    impedance = ImpedanceProjection(freqs, np.asarray(["HF"]), np.ones((1, 2)), np.zeros((1, 2)))
-    response = PolarResponseProjection(
-        freq_hz=freqs,
-        angle_deg=angles,
-        horizontal_spl_db=np.zeros((2, 2)),
-        vertical_spl_db=np.ones((2, 2)),
-        channel_on_axis_names=np.asarray(["main"]),
-        channel_on_axis_spl_db=np.zeros((1, 2)),
-        on_axis_phase_deg=np.zeros(2),
-        channel_on_axis_phase_deg=np.zeros((1, 2)),
-        spin_horizontal_reference_angle_deg=10.0,
-        spin_vertical_reference_angle_deg=-5.0,
-    )
-    excursion = ExcursionProjection(freqs, np.asarray(["Woofer"]), np.ones((1, 2)))
-    electrical = ElectricalImpedanceProjection(
-        freqs,
-        np.asarray(["main"]),
-        np.ones((1, 2)),
-        np.zeros((1, 2)),
-    )
-    group_delay = GroupDelayProjection(
-        freqs,
-        np.asarray(["Sum", "main"]),
-        np.ones((2, 2)),
-    )
-    maximum = MaxSplProjection(freqs, np.asarray(["main"]), np.full((1, 2), 110.0))
-    plots = [PlotRecorder() for _index in range(9)]
-    window = SimpleNamespace(
-        solve_session=SimpleNamespace(
-            last_completed_visualization=VisualizationProjection(
-                isobar,
-                impedance,
-                response,
-                excursion,
-                electrical,
-                group_delay,
-                maximum,
-            )
-        ),
-        horizontal_plot=plots[0],
-        vertical_plot=plots[1],
-        impedance_plot=plots[2],
-        electrical_impedance_plot=plots[3],
-        on_axis_plot=plots[4],
-        group_delay_plot=plots[5],
-        excursion_plot=plots[6],
-        max_spl_plot=plots[7],
-        spinorama_plot=plots[8],
-        real_input_power_plot=PlotRecorder(),
-        interface_velocity_plot=PlotRecorder(),
-        interface_radiation_plot=PlotRecorder(),
-        preferences=SimpleNamespace(isobar_contour_step_db=3.0),
-    )
-
-    MainWindow.apply_last_completed_comparison(window)
-
-    assert [len(plot.calls) for plot in plots] == [1, 1, 1, 1, 1, 1, 1, 1, 1]
-    assert plots[8].calls[0][1] == {
-        "horizontal_reference_angle_deg": 10.0,
-        "vertical_reference_angle_deg": -5.0,
-    }
-    assert len(plots[4].calls[0][0]) == 7
-
-    window.solve_session.last_completed_visualization = VisualizationProjection(
-        None,
-        None,
-        None,
-        excursion=excursion,
-        electrical_impedance=electrical,
-    )
-    MainWindow.apply_last_completed_comparison(window)
-    assert [len(plot.calls) for plot in plots] == [0, 0, 0, 2, 0, 0, 2, 0, 0]
 
 
 def test_chart_panels_share_layout_profiles_by_artist_requirements() -> None:

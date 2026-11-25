@@ -101,6 +101,9 @@ def overlay_legend_sample(line_type: str) -> Line2D:
     return Line2D([], [], color="black", linestyle=OVERLAY_LINESTYLES[line_type], linewidth=1.3)
 
 
+HOLD_TOOLTIP = "Hold the right mouse button over the plot to show Overlay 1 in place of Main."
+
+
 class OverlayDrawingMixin:
     """Overlay state and artists of a curve canvas (see the module docstring)."""
 
@@ -125,6 +128,10 @@ class OverlayDrawingMixin:
         self._overlays = tuple(
             replace(overlay, state=self._normalized_overlay_state(overlay.state)) for overlay in overlays
         )
+        self.setToolTip(HOLD_TOOLTIP if overlays else "")
+        if self._hold_active:
+            self._end_hold()
+            return
         state = self._plot_state
         if state is None:
             if self._empty_plot_pending:
@@ -132,6 +139,17 @@ class OverlayDrawingMixin:
             self._draw_empty()
         else:
             self._apply_plot_state(self._current_plot_state())
+
+    def _hold_target(self) -> tuple[str, Any] | None:
+        """Overlay 1 is what a right-click hold shows in place of Main."""
+        if not self._overlays:
+            return None
+        first = self._overlays[0]
+        return first.name, first.state
+
+    def _drawn_overlays(self) -> tuple[PlotOverlay, ...]:
+        """The Overlays drawn now: none while a hold draws Overlay 1 as Main."""
+        return () if self._is_holding() else self._overlays
 
     # -- hooks for the canvas ---------------------------------------------------
 
@@ -154,7 +172,7 @@ class OverlayDrawingMixin:
         for curve in self._overlay_curves:
             _remove_artist(curve.line)
         curves: list[OverlayCurve] = []
-        for overlay in self._overlays:
+        for overlay in self._drawn_overlays():
             linestyle = OVERLAY_LINESTYLES[overlay.line_type]
             for series in self._overlay_series(overlay.state):
                 matched = series.main_line is not None
@@ -205,7 +223,7 @@ class OverlayDrawingMixin:
         """Main's legend lines plus one black sample per Overlay and the visible unmatched curves."""
         handles = list(lines)
         labels = [line.get_label() for line in lines]
-        for overlay in self._overlays:
+        for overlay in self._drawn_overlays():
             handles.append(overlay_legend_sample(overlay.line_type))
             labels.append(overlay.name)
         for curve in self._overlay_curves:

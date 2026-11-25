@@ -71,7 +71,7 @@ def test_entry_selector_lists_main_and_overlays_and_keeps_the_choice_while_it_is
 def test_title_names_the_overlay_shown() -> None:
     canvas = IsobarCanvas("Horizontal Isobar")
     titles = []
-    canvas.display_title_changed.connect(titles.append)
+    canvas.displayed_title_changed.connect(titles.append)
     canvas.set_entries(ENTRIES)
     assert canvas.display_title == "Horizontal Isobar"
 

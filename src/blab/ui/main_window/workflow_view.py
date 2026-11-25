@@ -259,12 +259,6 @@ class PlotPresenter(Protocol):
     def prepared_live_dataset(self, **options):
         """Project the current solve results for plotting, without drawing."""
 
-    def apply_last_completed_comparison(self) -> None:
-        """Overlay the previous completed solve for comparison."""
-
-    def clear_comparison_history(self) -> None:
-        """Forget the stored previous solve."""
-
     def set_spherical_spin_available(self, available: bool) -> None:
         """Enable spherical spin calculations when a solve contains sphere samples."""
 

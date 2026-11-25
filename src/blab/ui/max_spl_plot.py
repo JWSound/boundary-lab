@@ -67,7 +67,7 @@ class MaxSplCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -97,14 +97,6 @@ class MaxSplCanvas(RawCoordinatePlotCanvas):
         if values.shape != (names.size, frequencies.size):
             raise ValueError("Maximum SPL values must have shape (channel, frequency).")
         return frequencies, names, values
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        channel_names: np.ndarray,
-        spl_db: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, channel_names, spl_db))
 
     def _current_plot_state(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self._plot_state is None:

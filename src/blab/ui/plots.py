@@ -189,9 +189,11 @@ def _grid_bracket(values: np.ndarray, target: float) -> tuple[int, int, float]:
 
 
 class InteractivePlotCanvas(FigureCanvas):
-    """Shared mouse lifecycle for plot crosshairs and solve comparisons."""
+    """Shared mouse lifecycle for plot crosshairs and the right-click hold on Overlay 1."""
 
     trace_visibility_changed = Signal()
+    #: The plot's title as shown: "<plot> – <entry>" while it shows an entry other than Main.
+    displayed_title_changed = Signal(str)
 
     def is_series_visible(self, label: str) -> bool:
         """Return the trace-menu selection, including traces not rendered yet."""
@@ -204,6 +206,9 @@ class InteractivePlotCanvas(FigureCanvas):
     def _set_plot_title(self, title: str, **kwargs) -> None:
         self.axes.set_title(title, **kwargs)
         self.axes.title.set_visible(False)
+        if title != self._displayed_title:
+            self._displayed_title = title
+            self.displayed_title_changed.emit(title)
 
     @property
     def display_title(self) -> str:
@@ -215,9 +220,10 @@ class InteractivePlotCanvas(FigureCanvas):
         self._manual_axis_limits: PlotAxisLimits | None = None
         self._automatic_axis_limits_snapshot: PlotAxisLimits | None = None
         self._layout_profile: PlotLayoutProfile | None = None
-        self._comparison_plot: Any | None = None
-        self._comparison_restore_plot: Any | None = None
-        self._comparison_active = False
+        self._hold_restore_plot: Any | None = None
+        self._hold_active = False
+        self._hold_entry: str | None = None
+        self._displayed_title = title
         self._crosshair_visible = False
         self._crosshair_dragging = False
         self._crosshair_background = None
@@ -369,8 +375,8 @@ class InteractivePlotCanvas(FigureCanvas):
         self.mpl_connect("button_release_event", self._on_crosshair_button_release)
         self.mpl_connect("motion_notify_event", self._on_crosshair_motion)
         self.mpl_connect("draw_event", self._on_crosshair_draw)
-        self.mpl_connect("button_press_event", self._on_comparison_button_press)
-        self.mpl_connect("button_release_event", self._on_comparison_button_release)
+        self.mpl_connect("button_press_event", self._on_hold_button_press)
+        self.mpl_connect("button_release_event", self._on_hold_button_release)
         self.mpl_connect("figure_leave_event", self._on_figure_leave)
 
     def _interactive_axes(self) -> tuple[object, ...]:
@@ -379,26 +385,25 @@ class InteractivePlotCanvas(FigureCanvas):
     def _event_is_in_plot(self, event) -> bool:
         return any(event.inaxes is axes for axes in self._interactive_axes())
 
-    def _set_comparison_plot_state(self, state: Any) -> None:
-        self._comparison_plot = state
-        self.setToolTip("Hold the right mouse button over the plot to view the previous completed solve.")
+    def _hold_target(self) -> tuple[str, Any] | None:
+        """The entry name and plot state a right-click hold shows in place of Main, if any."""
+        return None
 
-    def clear_comparison_plot(self) -> None:
-        self._end_comparison()
-        self._comparison_plot = None
-        self._comparison_restore_plot = None
-        self.setToolTip("")
+    def _is_holding(self) -> bool:
+        """Whether a right-click hold is drawing another entry in place of Main."""
+        return self._hold_entry is not None
 
     def _defer_current_plot_state(self, state: Any) -> bool:
         self._ensure_empty_plot()
-        if not self._comparison_active:
+        if not self._hold_active:
             return False
-        self._comparison_restore_plot = state
+        self._hold_restore_plot = state
         return True
 
-    def _reset_comparison_interaction(self) -> None:
-        self._comparison_restore_plot = None
-        self._comparison_active = False
+    def _reset_hold(self) -> None:
+        self._hold_restore_plot = None
+        self._hold_active = False
+        self._hold_entry = None
 
     def _current_plot_state(self) -> Any | None:
         raise NotImplementedError
@@ -406,41 +411,42 @@ class InteractivePlotCanvas(FigureCanvas):
     def _apply_plot_state(self, state: Any) -> None:
         raise NotImplementedError
 
-    def _on_comparison_button_press(self, event) -> None:
-        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT:
+    def _on_hold_button_press(self, event) -> None:
+        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT or self._hold_active:
             return
-        if self._comparison_active or self._comparison_plot is None:
+        target = self._hold_target()
+        if target is None:
             return
-        current_plot = self._current_plot_state()
-        if current_plot is None:
-            return
-        self._comparison_restore_plot = current_plot
-        self._apply_plot_state(self._comparison_plot)
-        self._comparison_active = True
-        self._set_plot_title(f"{self.title} - Previous Solve", pad=PLOT_TITLE_PAD)
+        entry_name, state = target
+        self._hold_restore_plot = self._current_plot_state()
+        self._hold_entry = entry_name
+        self._apply_plot_state(state)
+        self._hold_active = True
+        self._set_plot_title(f"{self.title} – {entry_name}", pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
 
-    def _on_comparison_button_release(self, event) -> None:
+    def _on_hold_button_release(self, event) -> None:
         if event.button == MouseButton.RIGHT:
-            self._end_comparison()
+            self._end_hold()
 
-    def _end_comparison(self) -> None:
-        if not self._comparison_active:
+    def _end_hold(self) -> None:
+        if not self._hold_active:
             return
-        restore_plot = self._comparison_restore_plot
-        self._comparison_restore_plot = None
-        self._comparison_active = False
-        if restore_plot is not None:
+        restore_plot = self._hold_restore_plot
+        self._reset_hold()
+        if restore_plot is None:
+            self._draw_empty()
+        else:
             self._apply_plot_state(restore_plot)
-        self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)
+        self._set_plot_title(self.display_title, pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
 
     def _on_figure_leave(self, event) -> None:
         del event
         self._crosshair_dragging = False
-        self._end_comparison()
+        self._end_hold()
 
     def _on_crosshair_button_press(self, event) -> None:
         if not self._event_is_in_plot(event) or event.button != MouseButton.LEFT:
@@ -528,7 +534,6 @@ class IsobarCanvas(InteractivePlotCanvas):
     """
 
     entry_selected = Signal()
-    display_title_changed = Signal(str)
 
     def __init__(
         self,
@@ -590,7 +595,6 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._updating_entries = False
         self._entry_wheel_delta = 0
         self._entry_wheel_panels: list[QWidget] = []
-        self._emitted_display_title = self.title
         self.entry_selector = QComboBox(self)
         self.entry_selector.setObjectName("isobarEntrySelector")
         self.entry_selector.setToolTip(
@@ -683,18 +687,11 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._apply_display_title()
         self.entry_selected.emit()
 
-    def _end_comparison(self) -> None:
-        super()._end_comparison()
-        self._apply_display_title()
-
     def _apply_display_title(self) -> None:
         title = self.display_title
         if self.axes.get_title() != title:
-            self.axes.title.set_text(title)
+            self._set_plot_title(title, pad=PLOT_TITLE_PAD)
             self.draw_idle()
-        if title != self._emitted_display_title:
-            self._emitted_display_title = title
-            self.display_title_changed.emit(title)
 
     def set_channel_names(self, labels: tuple[str, ...]) -> None:
         if labels == self._series_labels:
@@ -758,7 +755,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._crosshair_angle_label = None
         self._crosshair_db_label = None
         self._crosshair_background = None
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._mesh_freqs_hz = None
         self._mesh_angles_deg = None
         self._mesh_values_db = None
@@ -777,29 +774,6 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._redraw_captured_contours()
         self._redraw_crosshair()
         self.draw_idle()
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        values_db: np.ndarray,
-        clip_min_db: float,
-        clip_max_db: float,
-        *,
-        shading: str = FINAL_ISOBAR_SHADING,
-        contour_step_db: float = 3.0,
-    ) -> None:
-        self._set_comparison_plot_state(
-            (
-                np.asarray(freqs_hz, dtype=np.float32).copy(),
-                np.asarray(angles_deg, dtype=np.float32).copy(),
-                np.asarray(values_db, dtype=np.float32).copy(),
-                float(clip_min_db),
-                float(clip_max_db),
-                str(shading or FINAL_ISOBAR_SHADING),
-                max(0.0, float(contour_step_db)),
-            )
-        )
 
     def _current_plot_state(
         self,
@@ -1628,7 +1602,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -1642,17 +1616,6 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        radiator_names: np.ndarray,
-        impedance_real: np.ndarray,
-        impedance_imag: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(
-            self._normalized_plot_state(freqs_hz, radiator_names, impedance_real, impedance_imag)
-        )
 
     def _normalized_plot_state(
         self,
@@ -1859,7 +1822,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._phase_available = False
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
         self.show_phase_action.setEnabled(False)
 
@@ -1881,28 +1844,6 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} deg"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        horizontal_spl_db: np.ndarray,
-        channel_names: np.ndarray | None = None,
-        channel_on_axis_spl_db: np.ndarray | None = None,
-        on_axis_phase_deg: np.ndarray | None = None,
-        channel_on_axis_phase_deg: np.ndarray | None = None,
-    ) -> None:
-        self._set_comparison_plot_state(
-            self._normalized_plot_state(
-                freqs_hz,
-                angles_deg,
-                horizontal_spl_db,
-                channel_names,
-                channel_on_axis_spl_db,
-                on_axis_phase_deg,
-                channel_on_axis_phase_deg,
-            )
-        )
 
     def _normalized_plot_state(
         self,
@@ -2257,7 +2198,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ((), ())
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
 
     def _draw_empty(self) -> None:
         self._empty_plot_pending = False
@@ -2285,29 +2226,6 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} dB DI"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        horizontal_spl_db: np.ndarray,
-        vertical_spl_db: np.ndarray,
-        *,
-        horizontal_reference_angle_deg: float = 0.0,
-        vertical_reference_angle_deg: float = 0.0,
-    ) -> None:
-        curves = compute_spinorama_from_planes(
-            freq_hz=freqs_hz,
-            polar_angle_deg=angles_deg,
-            horizontal_spl_db=horizontal_spl_db,
-            vertical_spl_db=vertical_spl_db,
-            horizontal_reference_angle_deg=horizontal_reference_angle_deg,
-            vertical_reference_angle_deg=vertical_reference_angle_deg,
-        )
-        self._set_comparison_plot_state(_snapshot_spinorama_curves(curves))
-
-    def set_comparison_curves(self, curves: SpinoramaCurves) -> None:
-        self._set_comparison_plot_state(_snapshot_spinorama_curves(curves))
 
     def _current_plot_state(self) -> SpinoramaCurves | None:
         return None if self._plot_state is None else _snapshot_spinorama_curves(self._plot_state)

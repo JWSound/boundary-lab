@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 
 from blab.ui.snapshots_panel import OVERLAY_COLUMN
-from fake_solve import fake_solve
+from fake_solve import drop_previous_snapshot, fake_solve
 
 ISOBAR_PLOTS = {"horizontal_isobar", "vertical_isobar"}
 
@@ -39,6 +39,7 @@ def test_ticked_overlays_are_drawn_on_every_curve_plot_in_list_order(main_window
     first = _snapshot(main_window, "Narrow", 1.0)
     second = _snapshot(main_window, "Wide", 0.5)
     fake_solve(main_window, scale=2.0)
+    drop_previous_snapshot(main_window)
 
     _tick_overlay(main_window, first)
     _tick_overlay(main_window, second)
@@ -69,6 +70,7 @@ def test_overlays_follow_a_main_switch_and_a_new_project(main_window, monkeypatc
     _show_plot(main_window, monkeypatch)
     snapshot = _snapshot(main_window, "Kept", 1.0)
     fake_solve(main_window, scale=2.0)
+    drop_previous_snapshot(main_window)
     _tick_overlay(main_window, snapshot)
     latest = main_window.snapshots.snapshots.latest
 
@@ -87,6 +89,7 @@ def test_png_export_shows_overlays_and_plot_data_export_stays_main_only(main_win
     _show_plot(main_window, monkeypatch)
     snapshot = _snapshot(main_window, "Other", 0.5)
     fake_solve(main_window, scale=2.0)
+    drop_previous_snapshot(main_window)
     plot_id = "on_axis_frequency_response"
     targets = iter([tmp_path / "main.png", tmp_path / "overlay.png"])
     monkeypatch.setattr(main_window.file_dialogs, "save_file", lambda *args: next(targets))

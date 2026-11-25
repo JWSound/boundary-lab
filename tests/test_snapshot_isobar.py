@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES
 from blab.ui.snapshots_panel import OVERLAY_COLUMN
-from fake_solve import fake_solve
+from fake_solve import drop_previous_snapshot, fake_solve
 
 ISOBARS = ("horizontal_isobar", "vertical_isobar")
 
@@ -69,6 +69,7 @@ def test_each_isobar_plot_shows_the_entry_chosen_in_its_dropdown(main_window, mo
     _show_isobars(main_window, monkeypatch)
     wide = _snapshot(main_window, "Wide", 0.3 - 0.3j)
     fake_solve(main_window, off_axis=0.1 - 0.1j)
+    drop_previous_snapshot(main_window)
     latest = main_window.snapshots.snapshots.latest
     horizontal, vertical = main_window.horizontal_plot, main_window.vertical_plot
     main_db = _isobar_db(main_window, latest, "horizontal_db")
@@ -101,6 +102,7 @@ def test_wheel_over_the_isobar_panel_steps_through_the_entries(main_window, monk
     _show_isobars(main_window, monkeypatch)
     wide = _snapshot(main_window, "Wide", 0.3 - 0.3j)
     fake_solve(main_window, off_axis=0.1 - 0.1j)
+    drop_previous_snapshot(main_window)
     _tick_overlay(main_window, wide)
 
     _wheel_down(main_window.plot_docks["vertical_isobar"].widget())
@@ -115,6 +117,7 @@ def test_captured_contours_name_the_entry_and_stay_when_switching(main_window, m
     _show_isobars(main_window, monkeypatch)
     wide = _snapshot(main_window, "Wide", 0.3 - 0.3j)
     fake_solve(main_window, off_axis=0.1 - 0.1j)
+    drop_previous_snapshot(main_window)
     _tick_overlay(main_window, wide)
     horizontal = main_window.horizontal_plot
     horizontal.entry_selector.setCurrentIndex(1)
@@ -133,6 +136,7 @@ def test_png_export_title_names_the_overlay_shown(main_window, tmp_path, monkeyp
     _show_isobars(main_window, monkeypatch)
     wide = _snapshot(main_window, "Wide", 0.3 - 0.3j)
     fake_solve(main_window, off_axis=0.1 - 0.1j)
+    drop_previous_snapshot(main_window)
     _tick_overlay(main_window, wide)
     main_window.horizontal_plot.entry_selector.setCurrentIndex(1)
     titles = []

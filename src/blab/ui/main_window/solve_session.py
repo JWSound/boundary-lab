@@ -25,12 +25,11 @@ from blab.live import (
 from blab.solve_results import SolvedSystem, SolvedSystemBuilder
 from blab.solve_results.live_projection import LiveResultProjector
 from blab.system_contract import SystemFrequencyResult
-from blab.ui.result_projection import VisualizationProjection
 
 
 @dataclass
 class SolveSession:
-    """Results of the current solve, plus the previous one kept for comparison."""
+    """Results of the running solve, or a copy of Main's results while none runs."""
 
     #: Results accumulated by the running (or most recent) solve.
     live_dataset: LiveSolveDataset | None = None
@@ -75,10 +74,6 @@ class SolveSession:
     #: against the finished solve.
     final_isobar_plots_rendered: bool = False
 
-    #: Snapshot of the last completed solve, overlaid on the next one.
-    #: Deliberately outlives :meth:`begin`.
-    last_completed_visualization: VisualizationProjection | None = None
-
     # -- derivations -------------------------------------------------------
 
     @property
@@ -112,11 +107,7 @@ class SolveSession:
         self.live_dataset.add(projected)
 
     def begin(self) -> None:
-        """Discard the previous run's results and drop back to live resolution.
-
-        Leaves :attr:`last_completed_visualization` alone: the point of the
-        comparison overlay is to survive into the next solve.
-        """
+        """Discard the previous run's results and drop back to live resolution."""
         self.live_dataset = None
         self.result_builder = None
         self.live_projector = None
@@ -133,10 +124,6 @@ class SolveSession:
         self.solved_system = None
         self.use_final_isobar_resolution = False
         self.final_isobar_plots_rendered = False
-
-    def forget_comparison(self) -> None:
-        """Drop the stored previous solve, so nothing is overlaid."""
-        self.last_completed_visualization = None
 
     def finalize_results(self, *, status: str) -> SolvedSystem | None:
         builder = self.result_builder
