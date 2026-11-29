@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dmg", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--unsigned", action="store_true", help="Qualify an unsigned local candidate")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -27,11 +28,12 @@ def main():
         run("ditto", mount / "Boundary Lab.app", app)
     finally:
         run("hdiutil", "detach", mount)
-    run("codesign", "--verify", "--deep", "--strict", app)
+    if not args.unsigned:
+        run("codesign", "--verify", "--deep", "--strict", app)
     resources = app / "Contents/Resources"
     manifest = json.loads((resources / "runtime-manifest.json").read_text())
-    if not manifest.get("signing"):
-        raise RuntimeError("Expected signed runtime")
+    if bool(manifest.get("signing")) == args.unsigned:
+        raise RuntimeError("Runtime signing metadata differs from the requested qualification mode")
     verify_resources(resources, manifest)
     python = resources / "runtime/python/bin/python3"
     runner = output / "run.py"
@@ -86,6 +88,7 @@ def main():
                 runtime_id=manifest["runtime_id"],
                 dmg_sha256=digest(args.dmg),
                 backends=manifest["backends"],
+                unsigned=args.unsigned,
                 cold=True,
                 warm=True,
                 resources_unchanged=True,
