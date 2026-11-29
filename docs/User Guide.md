@@ -510,8 +510,10 @@ physical instantaneous pressure or particle velocity; stopping animation restore
 the chosen component. Existing saved Real/Imaginary Pressure selections are preserved.
 
 Interior, Exterior, and Combined planes can display **Particle Velocity Magnitude**
-and **Acoustic Flow Arrows** with BEAT CPU or CUDA. Combined planes automatically
-use FEM fields inside bounded acoustic regions and BEM fields in exterior air.
+and **Acoustic Flow Arrows**. Combined planes use FEM fields inside bounded
+acoustic regions and BEM fields in exterior air. For exterior samples, the local
+BEAT worker must advertise pressure gradients for the selected backend. A Metal
+worker with this capability evaluates gradients on the CPU in double precision.
 Boundary Lab derives complex particle velocity from the pressure gradient and
 the region density, then colors the magnitude display in
 metres per second with an automatic color maximum or a user-specified limit.

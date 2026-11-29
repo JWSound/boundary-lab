@@ -259,7 +259,8 @@ def test_catalog_uses_saved_drives_and_reordered_electrical_rows(run, capsys):
     assert "three distinct" in capsys.readouterr().err
 
 
-def test_combined_selects_only_external_points_for_bem(run, monkeypatch, capsys):
+@pytest.mark.parametrize("backend", [None, "beat_metal"])
+def test_combined_selects_only_external_points_for_bem(run, monkeypatch, capsys, backend):
     pytest.importorskip("pyvista")
     from blab.solve_results.model import BEM_BOUNDARY_DOMAIN_ID, BEM_BOUNDARY_NEUMANN_ID, BEM_BOUNDARY_PRESSURE_ID
 
@@ -299,7 +300,7 @@ def test_combined_selects_only_external_points_for_bem(run, monkeypatch, capsys)
     update(run / "sample.json", lambda p: p["quantities"].extend(quantities))
 
     def field(request, **kwargs):
-        assert kwargs["backend_id"] == "beat_cpu"
+        assert kwargs["backend_id"] == (backend or "beat_cpu")
         assert request.sound_speed_m_per_s == 345
         assert (request.points_m.sum(axis=1) > 1.0).all()
         return (
@@ -316,6 +317,8 @@ def test_combined_selects_only_external_points_for_bem(run, monkeypatch, capsys)
         )
     )
     args = ["results", "plane", str(run), "--plane-file", str(definition), "--frequency", "100", "--excitation", "a"]
+    if backend:
+        args.extend(["--backend", backend])
     main(args)
     fields = json.loads(capsys.readouterr().out)["fields"]
     interior = np.array(fields["interior_mask"])
