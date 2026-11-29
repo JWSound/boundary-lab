@@ -5,6 +5,7 @@ The "Windows" QStyle draws the 3D bevel; a QSS `background`/`border` rule flatte
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
@@ -107,6 +108,10 @@ def classic_palette(*, dark: bool = False) -> QPalette:
 
 
 def classic_font() -> QFont:
+    if sys.platform == "darwin":
+        # Cocoa supplies class-specific fonts for some polished widgets.
+        # Use its interface font for controls that inherit the application font too.
+        return QFontDatabase.systemFont(QFontDatabase.GeneralFont)
     available = set(QFontDatabase.families())
     for family in CLASSIC_FONT_FAMILIES:
         if family in available:
