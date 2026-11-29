@@ -2,8 +2,8 @@ import sys
 
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QColor, QFont, QPalette
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QPalette
+from PySide6.QtWidgets import QGroupBox, QLabel, QWidget
 
 from blab.ui import win32_chrome as win32_chrome_module
 from blab.ui.classic_theme import (
@@ -97,6 +97,27 @@ def test_light_and_dark_force_the_classic_style_and_font(qapp) -> None:
         apply_application_theme(theme_value)
         assert _underlying_style_class_name(qapp.style()) in {"QWindowsStyle", "QFusionStyle"}
         assert qapp.font().pointSize() == classic_font().pointSize()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS interface font")
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_preferences_controls_use_macos_interface_size(qapp, theme) -> None:
+    from blab.ui.dialogs import PreferencesDialog
+    from blab.ui.settings import GuiPreferences
+
+    apply_application_theme(theme)
+    dialog = PreferencesDialog(GuiPreferences())
+    dialog.ensurePolished()
+    controls = (
+        next(label for label in dialog.findChildren(QLabel) if label.text() == "Solver"),
+        dialog.findChild(QGroupBox),
+        dialog.solve_backend_combo,
+        dialog.field_cache_size_spin.lineEdit(),
+    )
+    expected_size = QFontInfo(QFontDatabase.systemFont(QFontDatabase.GeneralFont)).pointSizeF()
+    for control in controls:
+        assert control.fontInfo().pointSizeF() == expected_size
+    dialog.deleteLater()
 
 
 def test_classic_stylesheet_never_touches_beveled_widget_chrome() -> None:
