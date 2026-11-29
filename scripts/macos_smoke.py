@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 
@@ -119,7 +120,7 @@ def main(argv=None):
                 "Wrong backend provenance"
             )
             for run in manifest["engine_runs"]:
-                assert run["engine"]["version"] == "0.4.0"
+                assert run["engine"]["version"] == version("beat-engine")
                 assert len(run["engine"]["source_sha256"]) == 64
             with np.load(output / "frequencies/000000.npz") as values:
                 assert any(np.iscomplexobj(values[k]) for k in values.files), "Complex results lost"
@@ -136,6 +137,46 @@ def main(argv=None):
                         )
                         report["cpu_comparison_relative_errors"][f"{name}/{key}"] = float(relative_error)
                         assert relative_error < 0.001, (name, key, relative_error)
+            if name == "exterior":
+                plane = args.output / "flow-plane.json"
+                plane.write_text(
+                    json.dumps(
+                        {
+                            "id": "installed-flow",
+                            "type": "exterior",
+                            "display": "flow_arrows",
+                            "center_m": [0, 0, 2],
+                            "orientation_wxyz": [1, 0, 0, 0],
+                            "width_m": 0.1,
+                            "height_m": 0.1,
+                            "resolution_m": 0.05,
+                        }
+                    )
+                )
+                replay = subprocess.check_output(
+                    [
+                        *cli[:-1],
+                        "results",
+                        "plane",
+                        str(output),
+                        "--plane-file",
+                        str(plane),
+                        "--frequency",
+                        "500",
+                        "--backend",
+                        "beat_" + args.backend,
+                        "--excitation",
+                        manifest["excitation_port_ids"][0],
+                    ],
+                    text=True,
+                    timeout=900,
+                )
+                fields = json.loads(replay)["fields"]
+                assert any(fields["exterior_mask"])
+                for part in ("real", "imag"):
+                    velocity = np.asarray(fields["particle_velocity_m_per_s"][part], dtype=float)
+                    assert np.isfinite(velocity).all() and np.linalg.norm(velocity) > 0
+                report["retained_flow"] = True
             report["solves"].append(name)
     (args.output / "smoke.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report), flush=True)

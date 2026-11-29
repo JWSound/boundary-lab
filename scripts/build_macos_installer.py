@@ -80,7 +80,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--identity", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--identity")
+    mode.add_argument("--unsigned", action="store_true", help="Package the staged app for local evaluation")
     args = parser.parse_args()
     if args.identity == "-":
         parser.error("Developer ID Application identity required")
@@ -98,35 +100,40 @@ def main():
     app = volume / source.name
     shutil.copytree(source, app, symlinks=True)
     resources = app / "Contents/Resources"
-    native, targets = signing_order(app)
-    for index, path in enumerate(targets):
-        print(f"Signing {index + 1}/{len(targets)}: {path.relative_to(app)}", flush=True)
-        command = ["codesign", "--force", "--timestamp", "--options", "runtime", "--sign", args.identity]
-        if path == resources / "runtime/julia/bin/julia":
-            command += ["--entitlements", ROOT / "packaging/entitlements-julia.plist"]
-        sign(*command[1:], path)
-    (resources / "runtime-manifest-unsigned.json").write_bytes(original)
-    files, links = inventory(resources)
-    manifest["signing"] = dict(
-        identity=args.identity,
-        source_runtime_id=manifest["runtime_id"],
-        source_manifest_sha256=hashlib.sha256(original).hexdigest(),
-        native_files=[str(p.relative_to(resources)) for p in native if p.is_relative_to(resources)],
-    )
-    manifest.update(files=files, symlinks=links)
-    manifest["runtime_id"] = (
-        "mac-arm64-signed-" + hashlib.sha256(json.dumps([files, links], sort_keys=True).encode()).hexdigest()[:16]
-    )
-    (resources / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    sign("--force", "--timestamp", "--options", "runtime", "--sign", args.identity, app)
-    run("codesign", "--verify", "--deep", "--strict", app)
-    verify_resources(resources, manifest)
+    if args.identity:
+        native, targets = signing_order(app)
+        for index, path in enumerate(targets):
+            print(f"Signing {index + 1}/{len(targets)}: {path.relative_to(app)}", flush=True)
+            command = ["codesign", "--force", "--timestamp", "--options", "runtime", "--sign", args.identity]
+            if path == resources / "runtime/julia/bin/julia":
+                command += ["--entitlements", ROOT / "packaging/entitlements-julia.plist"]
+            sign(*command[1:], path)
+        (resources / "runtime-manifest-unsigned.json").write_bytes(original)
+        files, links = inventory(resources)
+        manifest["signing"] = dict(
+            identity=args.identity,
+            source_runtime_id=manifest["runtime_id"],
+            source_manifest_sha256=hashlib.sha256(original).hexdigest(),
+            native_files=[str(p.relative_to(resources)) for p in native if p.is_relative_to(resources)],
+        )
+        manifest.update(files=files, symlinks=links)
+        manifest["runtime_id"] = (
+            "mac-arm64-signed-" + hashlib.sha256(json.dumps([files, links], sort_keys=True).encode()).hexdigest()[:16]
+        )
+        (resources / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        sign("--force", "--timestamp", "--options", "runtime", "--sign", args.identity, app)
+        run("codesign", "--verify", "--deep", "--strict", app)
+        verify_resources(resources, manifest)
     (volume / "Applications").symlink_to("/Applications")
-    dmg = output / f"Boundary-Lab-{manifest['version']}-mac-arm64.dmg"
+    suffix = "-unsigned" if args.unsigned else ""
+    dmg = output / f"Boundary-Lab-{manifest['version']}-mac-arm64{suffix}.dmg"
     run("hdiutil", "create", "-volname", "Boundary Lab", "-srcfolder", volume, "-ov", "-format", "UDZO", dmg)
-    sign("--timestamp", "--sign", args.identity, dmg)
-    (output / "SHA256SUMS-unstapled.txt").write_text(f"{digest(dmg)}  {dmg.name}\n")
-    print(f"Signed candidate (not yet notarized): {dmg}", flush=True)
+    if args.identity:
+        sign("--timestamp", "--sign", args.identity, dmg)
+    (output / ("SHA256SUMS.txt" if args.unsigned else "SHA256SUMS-unstapled.txt")).write_text(
+        f"{digest(dmg)}  {dmg.name}\n"
+    )
+    print(f"Built {dmg}", flush=True)
 
 
 if __name__ == "__main__":

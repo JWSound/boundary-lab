@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -215,7 +216,7 @@ def main(argv=None, prog=None):
         default="beat_cpu",
         help="Local BEAT backend for exterior field evaluation",
     )
-    plane.add_argument("--julia-executable", default="julia")
+    plane.add_argument("--julia-executable", default=os.environ.get("BLAB_JULIA_EXE", "julia"))
     plane.add_argument("--pressure-only", action="store_true", help="Skip exterior gradients and velocity")
     plane.add_argument("--frequency", required=True, type=float)
     for command in (inspect, query, domain, report, plane):

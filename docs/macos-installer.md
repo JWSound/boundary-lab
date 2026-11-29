@@ -21,11 +21,23 @@ allows up to fifteen minutes for a fresh GPU compiler cache and is cancelled whe
 the window closes. Metal worker startup uses the same budget; CPU worker startup
 is unchanged. No setup wizard, confirmation, or success notification is shown.
 
-The pinned engine does not support exterior electrodynamic-transducer requests
-on Metal; select CPU for those projects. Coupled FEM-BEM-LEM and exterior ideal
-velocity sources are included in Metal qualification. GPU assembly uses Float32;
-CPU remains available for workloads requiring Float64. Users do not need to install
-Julia, GPU packages, or a separate SDK.
+The Metal worker supports Float32 exterior transducers and coupled FEM-BEM-LEM solves.
+Retained gradients for flow arrows use the host evaluator at the requested precision.
+
+## Unsigned evaluation build
+
+Build the runtime using the first command below. To create and qualify a local
+Apple Silicon DMG without a Developer ID certificate, run:
+
+```sh
+.venv/bin/python scripts/build_macos_installer.py --unsigned \
+  --app 'build/macos-candidate/Boundary Lab.app' --output dist/macos-unsigned
+.venv/bin/python scripts/test_macos_installer.py --unsigned \
+  --dmg dist/macos-unsigned/Boundary-Lab-0.5.1-mac-arm64-unsigned.dmg \
+  --output 'build/Unsigned Installed Qualification'
+```
+
+The unsigned image includes a SHA-256 checksum. Use the signed and notarized workflow for Developer ID distribution.
 
 ## Build and sign
 
