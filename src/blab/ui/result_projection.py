@@ -32,6 +32,8 @@ class ProjectionOptions:
     spin_vertical_reference_angle_deg: float
     min_db: float
     max_db: float
+    #: The project's flat-target switch for a solve; None keeps the dataset's own.
+    flat_target_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +270,7 @@ class ResultProjectionService:
         dataset.set_channel_synthesis(
             channels,
             flat_target_reference_angle_deg=options.horizontal_reference_angle_deg,
+            flat_target_enabled=options.flat_target_enabled,
         )
         excursion = None
         if transducer_motion is not None:

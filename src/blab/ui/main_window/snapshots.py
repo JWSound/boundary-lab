@@ -33,6 +33,8 @@ class SnapshotsController(QObject):
     changed = Signal()
     #: Emitted when the plots should be redrawn from Main (Main switched, or a solve left no new Latest).
     main_changed = Signal()
+    #: Emitted when ``reset`` replaces the whole list (new or opened project), before ``changed``.
+    list_replaced = Signal()
 
     def __init__(
         self,
@@ -132,11 +134,9 @@ class SnapshotsController(QObject):
             self.main_changed.emit()
 
     def set_channel_configs(self, entry_id: str, channels) -> None:
-        """Replace an entry's channel settings (the channel editor on Main)."""
-        content = self._snapshots.entry(entry_id).content
-        if tuple(content.channel_configs) == tuple(channels):
-            return
-        self._edit(lambda: self._snapshots.replace_content(entry_id, content.with_channel_configs(tuple(channels))))
+        """Replace an entry's channel settings (Apply in its channel settings dialog); no change, no edit."""
+        if self._snapshots.set_channel_configs(entry_id, tuple(channels)):
+            self._edited()
 
     # -- groups and order --------------------------------------------------------
 
@@ -193,9 +193,12 @@ class SnapshotsController(QObject):
 
     def _edit(self, change: Callable[[], Any]) -> Any:
         result = change()
+        self._edited()
+        return result
+
+    def _edited(self) -> None:
         self.revision += 1
         self.changed.emit()
-        return result
 
     # -- project lifecycle ------------------------------------------------------
 
@@ -208,4 +211,5 @@ class SnapshotsController(QObject):
         self._snapshots = SnapshotList() if snapshots is None else snapshots
         self._pending = None
         self.revision += 1
+        self.list_replaced.emit()
         self.changed.emit()

@@ -164,6 +164,7 @@ class ExportsMixin:
         dataset.set_channel_synthesis(
             self.displayed_channel_configs(),
             flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
         )
         entry = next(item for item in self.plot_entries if item.plot_id == plot_id)
         selected = entry.widget.is_series_visible

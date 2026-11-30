@@ -4,6 +4,7 @@ from datetime import datetime
 
 import pytest
 
+from blab.config import ChannelConfig
 from blab.snapshots import OVERLAY_LINE_TYPES, DropPosition, SnapshotContent, SnapshotList, SnapshotRuleError
 
 WHEN = datetime(2026, 11, 25, 14, 30)
@@ -195,6 +196,35 @@ def test_previous_snapshot_is_kept_once_renamed_grouped_or_made_main():
         else:
             snapshots.set_main(previous.id)
         assert not previous.previous, touch
+
+
+def test_previous_snapshot_is_kept_once_its_channel_settings_change():
+    snapshots = SnapshotList()
+    snapshots.set_latest(content())
+    previous = snapshots.add_snapshot(content(), previous=True)
+
+    assert not snapshots.set_channel_configs(previous.id, ())
+    assert previous.previous  # Unchanged settings don't touch it.
+
+    assert snapshots.set_channel_configs(previous.id, (ChannelConfig("main", level_db=-3.0),))
+
+    assert not previous.previous
+    assert previous.content.channel_configs == (ChannelConfig("main", level_db=-3.0),)
+
+
+def test_channel_settings_are_editable_on_latest_main_and_overlays_only():
+    snapshots = SnapshotList()
+    latest = snapshots.set_latest(content())
+    snapshot = snapshots.add_snapshot(content())
+    other = snapshots.add_snapshot(content())
+    snapshots.set_main(other.id)
+
+    assert snapshots.can_edit_channel_settings(latest.id)  # Latest's are the project's.
+    assert snapshots.can_edit_channel_settings(other.id)
+    assert not snapshots.can_edit_channel_settings(snapshot.id)
+
+    snapshots.set_overlay(snapshot.id, True)
+    assert snapshots.can_edit_channel_settings(snapshot.id)
 
 
 def test_dropping_before_or_after_an_entry_places_it_there_inside_or_outside_groups():

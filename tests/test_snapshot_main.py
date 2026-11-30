@@ -103,30 +103,28 @@ def test_a_finished_solve_makes_latest_main_and_an_unfinished_one_returns_to_mai
     assert main_window.solved_system.run_id == latest.content.results["solved_system"].run_id
 
 
-def test_the_channel_editor_edits_only_the_main_snapshot(main_window) -> None:
+def test_the_channels_button_edits_the_project_and_latest_whatever_is_main(main_window) -> None:
     main_window._update_project_preferences(normalized_channel_correction=False)
     snapshot, latest = _snapshot_then_newer_latest(main_window)
-    project_channels = dict(main_window.project.channel_config_by_name)
-    latest_channels = latest.content.channel_configs
+    snapshot_channels = snapshot.content.channel_configs
     _tick_main(main_window, snapshot)
-    before_db = _on_axis_db(main_window)
+    snapshot_db = _on_axis_db(main_window)
+    edited = (ChannelConfig(name="main", level_db=-6.0),)
 
-    main_window.open_channel_config()
+    main_window.channel_config_button.click()
     dialog = main_window.channel_config_dialog
-    assert [item.text() for item in dialog.name_items] == ["main"]
-    dialog.channelsApplied.emit((ChannelConfig(name="main", level_db=-6.0),), False)
+    assert dialog.windowTitle() == "Channel settings \u2013 Project"
+    dialog.channelsApplied.emit(edited, False)
 
-    assert snapshot.content.channel_configs == (ChannelConfig(name="main", level_db=-6.0),)
-    assert main_window.project.channel_config_by_name == project_channels
-    assert latest.content.channel_configs == latest_channels
-    np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)
+    assert main_window.channel_configs() == edited
+    assert latest.content.channel_configs == edited
+    assert snapshot.content.channel_configs == snapshot_channels
+    np.testing.assert_allclose(_on_axis_db(main_window), snapshot_db, atol=1e-3)
 
-    # Switching Main closes the editor and shows Latest with its own, unchanged settings.
+    # Switching Main leaves the project dialog open; Latest shows the applied settings.
     _tick_main(main_window, latest)
-    assert main_window.channel_config_dialog is None
-    np.testing.assert_allclose(_on_axis_db(main_window) - before_db, SIX_DB, atol=1e-3)
-    _tick_main(main_window, snapshot)
-    np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)
+    assert main_window.channel_config_dialog is dialog
+    np.testing.assert_allclose(snapshot_db - _on_axis_db(main_window), 6.0 - SIX_DB, atol=1e-3)
 
 
 def test_the_channel_editor_on_latest_edits_the_project_and_latest_alike(main_window) -> None:
