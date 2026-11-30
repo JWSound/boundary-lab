@@ -6,7 +6,7 @@ forwards user actions to it; it rebuilds itself whenever the controller emits ``
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import QAction, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -102,8 +102,17 @@ class _SnapshotsTree(QTreeWidget):
         return target, DropPosition.BEFORE if position.y() < rect.center().y() else DropPosition.AFTER
 
 
+#: Tooltip of "Edit channel settings…" on Latest, whose settings are the project's.
+EDIT_LATEST_CHANNEL_SETTINGS_TOOLTIP = "Edits the project's channel settings, as the Channels button does"
+#: Tooltip of "Edit channel settings…" on an entry that is neither Latest, Main nor an Overlay.
+EDIT_CHANNEL_SETTINGS_DISABLED_TOOLTIP = "Make it Main or an Overlay to edit its channel settings"
+
+
 class SnapshotsPanel(QWidget):
     """Tree of the Snapshot list: name (inline rename), Main, Overlay and Latest's copy button."""
+
+    #: "Edit channel settings…" on an entry (its id); the window opens its channel settings dialog.
+    edit_channel_settings_requested = Signal(str)
 
     def __init__(self, controller, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -169,6 +178,8 @@ class SnapshotsPanel(QWidget):
             "Replace the project's generator designs, imported meshes, physical system and channel settings"
         )
         self.restore_action.triggered.connect(self._restore_current)
+        self.edit_channel_settings_action = QAction("Edit channel settings…", self)
+        self.edit_channel_settings_action.triggered.connect(self._edit_current_channel_settings)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         self.new_snapshots_combo = QComboBox(self)
@@ -239,7 +250,7 @@ class SnapshotsPanel(QWidget):
         try:
             self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
         except KeyError:
-            actions = [self.rename_action, self.delete_action, self.new_group_action]
+            actions = [self.edit_channel_settings_action, self.rename_action, self.delete_action, self.new_group_action]
             if self.reduce_action.isEnabled():
                 actions.append(self.reduce_action)
             return [*actions, self.restore_action]
@@ -369,6 +380,15 @@ class SnapshotsPanel(QWidget):
         self.delete_action.setEnabled(entry is not None and not entry.is_latest and entry is not main)
         self.reduce_action.setEnabled(entry is not None and not entry.is_latest and not entry.content.compact)
         self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
+        editable = entry is not None and self.controller.snapshots.can_edit_channel_settings(entry.id)
+        self.edit_channel_settings_action.setEnabled(editable)
+        if entry is None or (editable and not entry.is_latest):
+            tooltip = ""
+        else:
+            tooltip = (
+                EDIT_LATEST_CHANNEL_SETTINGS_TOOLTIP if entry.is_latest else EDIT_CHANNEL_SETTINGS_DISABLED_TOOLTIP
+            )
+        self.edit_channel_settings_action.setToolTip(tooltip)
 
     # -- user actions ---------------------------------------------------------
 
@@ -377,6 +397,11 @@ class SnapshotsPanel(QWidget):
         item = self.item_for(entry.id)
         if item is not None:
             self.tree.setCurrentItem(item)
+
+    def _edit_current_channel_settings(self) -> None:
+        entry = self.current_entry()
+        if entry is not None:
+            self.edit_channel_settings_requested.emit(entry.id)
 
     def _rename_current(self) -> None:
         item = self.tree.currentItem()

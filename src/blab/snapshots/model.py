@@ -175,6 +175,12 @@ class SnapshotList:
     def is_overlay(self, entry_id: str) -> bool:
         return entry_id in self._overlay_ids
 
+    def can_edit_channel_settings(self, entry_id: str) -> bool:
+        """Whether an entry's channel settings can be edited: Latest's (the project's), Main's or an Overlay's."""
+
+        entry = self.entry(entry_id)
+        return entry.is_latest or entry.id == self._main_id or self.is_overlay(entry.id)
+
     def can_add_overlay(self) -> bool:
         return len(self._overlay_ids) < MAX_OVERLAYS
 
@@ -383,6 +389,20 @@ class SnapshotList:
         """Swap an entry's content, e.g. new channel settings or a Compact reduction."""
 
         self.entry(entry_id).content = content
+
+    def set_channel_configs(self, entry_id: str, channel_configs: tuple[ChannelConfig, ...]) -> bool:
+        """Store an entry's own channel settings; a change keeps a Previous snapshot from being replaced.
+
+        Returns whether anything changed.
+        """
+
+        entry = self.entry(entry_id)
+        channel_configs = tuple(channel_configs)
+        if tuple(entry.content.channel_configs) == channel_configs:
+            return False
+        entry.content = entry.content.with_channel_configs(channel_configs)
+        entry.previous = False
+        return True
 
     def saved_content(self, entry: SnapshotEntry) -> SnapshotContent:
         """What a save writes for ``entry``: Latest is compacted there when new Snapshots are Compact."""
