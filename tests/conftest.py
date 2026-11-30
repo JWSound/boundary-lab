@@ -49,6 +49,11 @@ def _isolate_warm_up_history(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(blab.warm_up_history, "default_history_path", lambda: tmp_path / "warm_up_history.json")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_mcp_settings(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("BLAB_MCP_SETTINGS", str(tmp_path / "mcp-settings.json"))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_qsettings(tmp_path_factory) -> None:
     """Keep tests away from the developer's real Boundary Lab preferences."""

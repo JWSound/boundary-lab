@@ -429,3 +429,34 @@ def test_versioned_memory_generation_preserves_configuration(project, tmp_path, 
     assert candidate.channel_config_by_name == project.channel_config_by_name
     assert candidate.project_preferences == project.project_preferences
     assert project.physical_system.meshes[0].mesh_data is None
+
+
+@pytest.mark.parametrize("automatically_seeded", [False, True])
+def test_legacy_generation_accepts_second_design(project, tmp_path, automatically_seeded):
+    from blab.config import RadiatorConfig
+
+    if automatically_seeded:
+        project = replace(project, physical_system=None)
+        first = replace(geometry(tmp_path), radiators=(RadiatorConfig(name="throat", tag=2, channel="woofer"),))
+        project = stage_generation(project, {}, complete_generation(request(project, tmp_path), first))
+        generated = {"design": first}
+    else:
+        generated = {}
+
+    original_system = project.physical_system
+    second = new_generator_document("second", provider_id="test")
+    project.generator_documents = (*project.generator_documents, second)
+    new_request = replace(request(project, tmp_path), document_id=second.id, mesh_name=second.name)
+    output = tmp_path / "second"
+    output.mkdir()
+    completed = complete_generation(new_request, geometry(output))
+    candidate = stage_generation(project, generated, completed)
+
+    assert candidate.generator_documents[-1].artifact is not None
+    assert project.generator_documents[-1].artifact is None
+    if automatically_seeded:
+        assert {mesh.name for mesh in candidate.physical_system.meshes} == {"horn", "second"}
+        assert candidate.component_channel_by_id == project.component_channel_by_id
+        assert list(candidate.component_channel_by_id.values()) == ["woofer"]
+    else:
+        assert candidate.physical_system == original_system

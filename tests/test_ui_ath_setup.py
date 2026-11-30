@@ -22,15 +22,19 @@ def test_cancel_does_not_persist_paths(setup_dialog):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX executable fixture")
-@pytest.mark.parametrize("success", [True, False])
-def test_probe_checks_generation_and_saves_only_on_accept(setup_dialog, tmp_path, qapp, success):
+@pytest.mark.parametrize(
+    ("geometry_command", "status_text"),
+    [
+        ('echo "Point(1) = {0,0,0,1};"', "test passed"),
+        ('echo "generation failed" >&2; exit 1', "generation failed"),
+        ('echo "ath.cfg: No such file or directory" >&2; exit 1', "supports Boundary Lab batch mode (-b)"),
+    ],
+)
+def test_probe_checks_generation_and_saves_only_on_accept(setup_dialog, tmp_path, qapp, geometry_command, status_text):
     ath = tmp_path / "ath test.exe"
     ath.write_text("fixture")
     wine = tmp_path / "wine test"
-    wine.write_text(
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo wine-test; exit 0; fi\n'
-        + ('echo "Point(1) = {0,0,0,1};"\n' if success else 'echo "generation failed" >&2; exit 1\n')
-    )
+    wine.write_text(f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo wine-test; exit 0; fi\n{geometry_command}\n')
     wine.chmod(0o700)
     setup_dialog.ath.setText(str(ath))
     setup_dialog.wine.setText(str(wine))
@@ -40,10 +44,11 @@ def test_probe_checks_generation_and_saves_only_on_accept(setup_dialog, tmp_path
         qapp.processEvents()
         time.sleep(0.01)
     assert not setup_dialog._stage
-    assert ("test passed" in setup_dialog.status.text()) is success
+    assert status_text in setup_dialog.status.text()
     assert setup_dialog._temporary is None
     assert not setup_dialog.settings.contains(ATH_PATH_KEY)
-    if success:
+
+    if status_text == "test passed":
         setup_dialog.accept()
         assert setup_dialog.settings.value(ATH_PATH_KEY) == str(ath)
         assert setup_dialog.settings.value(WINE_PATH_KEY) == str(wine)

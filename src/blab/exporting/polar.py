@@ -21,13 +21,16 @@ def export_polar_text_files(
     planes: tuple[str, ...] = ("H", "V"),
     reference_angles_deg: dict[str, float] | None = None,
     selected_channels: frozenset[str] | None = None,
+    overwrite: bool = True,
 ) -> list[Path]:
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
     selected_complex = None
+
     if selected_channels is not None:
         basis = dataset.polar_channel_basis()
+
         if basis is None:
             raise ValueError("Channel selection requires channel-basis pressure data.")
         selected_complex = basis.sum(selected_channels)
@@ -41,8 +44,10 @@ def export_polar_text_files(
     horizontal_phase = None
     vertical_phase = None
     requested_planes = tuple(str(value).upper() for value in planes)
+
     if not requested_planes or any(value not in {"H", "V"} for value in requested_planes):
         raise ValueError("Polar export planes must contain H, V, or both.")
+
     if include_phase and dataset.supports_channel_resynthesis:
         if selected_complex is None:
             _, _, horizontal_complex, vertical_complex = dataset.as_complex_polar_export_arrays()
@@ -61,6 +66,18 @@ def export_polar_text_files(
             relative=relative_phase,
         )
 
+    paths_by_plane = {
+        prefix: [output_path / f"{prefix} {_format_angle_for_filename(float(angle))}.txt" for angle in angles]
+        for prefix in ("H", "V")
+        if prefix in requested_planes
+    }
+
+    if not overwrite:
+        for paths in paths_by_plane.values():
+            for path in paths:
+                if path.exists():
+                    raise FileExistsError(path)
+
     written = []
     for prefix, matrix, phase_matrix in (
         ("H", horizontal, horizontal_phase),
@@ -68,15 +85,15 @@ def export_polar_text_files(
     ):
         if prefix not in requested_planes:
             continue
+
         if reference_angles_deg is not None:
             matrix = _relative_magnitude_db(
                 matrix,
                 angles,
                 _plane_reference_angle(reference_angles_deg, prefix),
             )
-        for angle_index, angle in enumerate(angles):
-            file_path = output_path / f"{prefix} {_format_angle_for_filename(float(angle))}.txt"
-            with file_path.open("w", encoding="utf-8", newline="\n") as handle:
+        for angle_index, file_path in enumerate(paths_by_plane[prefix]):
+            with file_path.open("w" if overwrite else "x", encoding="utf-8", newline="\n") as handle:
                 if phase_matrix is None:
                     for freq, spl in zip(freqs, matrix[:, angle_index]):
                         handle.write(f"{float(freq):.6f}\t{float(spl):.3f}\n")

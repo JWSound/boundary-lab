@@ -1,6 +1,7 @@
 """Cancellable backend and scoped physical-system assignments."""
 
 import json
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -116,9 +117,19 @@ class EnclosureSession:
         if status_callback:
             status_callback("Meshing enclosure, driver and port (FEM + BEM)")
         log_path = output / "meshing.log"
+        # Keep -I for bundled runtimes. Source installs can use the active interpreter's user site.
+        isolation = ["-E", "-P"] if site.ENABLE_USER_SITE else ["-I"]
         with log_path.open("w", encoding="utf-8") as log:
             self.process = subprocess.Popen(
-                [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).with_name("worker.py")), str(source)],
+                [
+                    sys.executable,
+                    *isolation,
+                    "-B",
+                    "-X",
+                    "utf8",
+                    str(Path(__file__).with_name("worker.py")),
+                    str(source),
+                ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -164,6 +175,22 @@ class EnclosureSession:
 
 
 class EnclosureBackend:
+    def describe_source(self, source):
+        parameters = validate(source)
+        profile = port_profile(parameters)
+        return {
+            "parameters": parameters,
+            "front": {
+                "width_m": parameters["width_m"],
+                "height_m": parameters["height_m"],
+                "driver_center_xy_m": [0.0, parameters["driver_y_m"]],
+                "driver_radius_m": parameters["driver_diameter_m"] / 2,
+                "port_center_xy_m": [0.0, parameters["port_y_m"]],
+                "port_radius_m": profile["mouth"][1],
+            },
+            "axial_port_profile": profile,
+        }
+
     def create_session(self, request):
         return EnclosureSession(request)
 

@@ -90,6 +90,7 @@ class SolveWorkflowController(QObject):
     #: so the host can invalidate anything downstream of it.
     mesh_state_changed = Signal(str)
     provider_preparation_failed = Signal(str, str)
+    provider_preparation_cancelled = Signal(str)
     provider_solve_finished = Signal(str, object, object)
 
     def __init__(
@@ -119,8 +120,9 @@ class SolveWorkflowController(QObject):
         self._pending_speaker_package: SpeakerPackageConfig | None = None
         self._pending_speaker_package_temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self._provider_job_id: str | None = None
+        self._continue_provider_mesh_warnings = False
 
-    def start_provider_solve(self, job_id: str) -> None:
+    def start_provider_solve(self, job_id: str, *, continue_mesh_warnings: bool = False) -> None:
         """Use the regular preparation/results path without provider-owned settings."""
         if self._provider_job_id is not None or self._geometry_controller.active or self._solve_controller.active:
             raise ValueError("The host is busy.")
@@ -129,8 +131,12 @@ class SolveWorkflowController(QObject):
             raise ValueError("The accepted physical system requires meshes and excitation ports before solving.")
         kind = infer_physical_solve_kind(system)
         self._provider_job_id = job_id
+        self._continue_provider_mesh_warnings = continue_mesh_warnings
         try:
-            self._prepare_system_solve(exterior=kind == PhysicalSolveKind.EXTERIOR_BEM)
+            self._prepare_system_solve(
+                exterior=kind == PhysicalSolveKind.EXTERIOR_BEM,
+                mesh_quality_action="continue" if continue_mesh_warnings else "ask",
+            )
         except Exception:
             self._provider_job_id = None
             raise
@@ -138,12 +144,14 @@ class SolveWorkflowController(QObject):
     def cancel_provider_solve(self, job_id: str) -> None:
         if self._provider_job_id != job_id:
             return
+
         if self._solve_controller.active:
             self._solve_controller.cancel()
         else:
             if self._preparations is not None:
                 self._preparations.cancel("solve")
             self._provider_job_id = None
+            self.provider_preparation_cancelled.emit(job_id)
             self.provider_preparation_failed.emit(job_id, "Solve preparation cancelled")
 
     # -- starting a run -----------------------------------------------------
@@ -475,7 +483,7 @@ class SolveWorkflowController(QObject):
                 self._prepared_exterior_mesh_configs(prepared),
                 symmetry=str(prepared.request.solver_options.get("symmetry", "off")),
             )
-            if report.has_warnings:
+            if report.has_warnings and not self._continue_provider_mesh_warnings:
                 raise ValueError("Provider solve requires valid exterior topology; inspect the mesh in the host.")
         if prepared.solve_kind == PhysicalSolveKind.EXTERIOR_BEM:
             if self._provider_job_id is None and not self._confirm_exterior_mesh_topology(
@@ -689,6 +697,19 @@ class SolveWorkflowController(QObject):
 
     @Slot()
     def cancel_current_operation(self) -> None:
+        if (
+            self._preparations is not None
+            and self._preparations.active
+            and not self._solve_controller.active
+            and not self._geometry_controller.active
+        ):
+            if self._provider_job_id is not None:
+                self.cancel_provider_solve(self._provider_job_id)
+
+            self._preparations.cancel_all()
+            self._view.show_status("Preparation cancelled")
+            return
+
         if self._geometry_controller.active:
             self.cancel_geometry_generation()
             return

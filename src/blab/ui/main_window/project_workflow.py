@@ -96,6 +96,7 @@ class ProjectWorkflowController(QObject):
         activities: ActivityController | None = None,
         preparations=None,
         solve_session=None,
+        default_generator_provider: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(parent)
         self._view = view
@@ -105,6 +106,7 @@ class ProjectWorkflowController(QObject):
         self._read_preferences = preferences
         self._write_preferences = set_preferences
         self._new_project_defaults = new_project_defaults
+        self._default_generator_provider = default_generator_provider
         self._remember_recent = remember_recent
         self._forget_recent = forget_recent
         self._activities = activities if activities is not None else ActivityController(self)
@@ -247,8 +249,23 @@ class ProjectWorkflowController(QObject):
     def new_project(self) -> None:
         if not self.confirm_unsaved_project_changes("new_project"):
             return
+        self.reset_project()
+
+    def reset_project(self) -> None:
         defaults = self._new_project_defaults()
         project = new_project_document(project_preferences=defaults)
+        provider_id = self._default_generator_provider() if self._default_generator_provider else "ath"
+        if provider_id != "ath":
+            from blab.generators.registry import create_generator_document
+
+            try:
+                document = create_generator_document("design", provider_id)
+            except ValueError:
+                pass  # A disabled or missing default falls back to Ath.
+            else:
+                project.generator_documents = (document,)
+                project.active_generator_document_id = document.id
+
         if self._preparations is not None:
             self._preparations.cancel("project")
         self._inputs.discard_channel_config_dialog()
@@ -294,7 +311,7 @@ class ProjectWorkflowController(QObject):
             and self._solve_session.has_solved_data()
         )
 
-    def _save_project_to_path(self, path: Path, include_results=None) -> bool:
+    def _save_project_to_path(self, path: Path, include_results=None, *, raise_errors=False) -> bool:
         try:
             if path.suffix.lower() == ".blab":
                 from blab.project.package import write_package
@@ -314,6 +331,8 @@ class ProjectWorkflowController(QObject):
             self._view.show_status(f"Saved project {project_path}")
             return True
         except Exception as exc:
+            if raise_errors:
+                raise
             self._view.show_error("Save project failed", str(exc))
             return False
 
@@ -337,14 +356,28 @@ class ProjectWorkflowController(QObject):
             return
         self._load_project_from_path(path)
 
+    @staticmethod
+    def _read_project_with_results(path: Path) -> tuple[dict, bool, dict | None]:
+        if path.suffix.lower() == ".blab":
+            from blab.project.package import read_package
+
+            return read_package(path, with_results=True)
+        return read_project_file(path), True, None
+
+    def open_project_path(self, path: Path) -> None:
+        """Open an explicitly selected project and report failures to the caller."""
+        payload, include_results, results = self._read_project_with_results(path)
+        self._finish_project_load(path, payload, include_results=include_results, results=results, raise_errors=True)
+
+    def apply_project_edit(self, payload: dict) -> None:
+        """Apply an edited snapshot while retaining the saved revision for dirty tracking."""
+        baseline = self._session.clean_payload
+        try:
+            self._apply_project_payload(payload)
+        finally:
+            self._session.clean_payload = baseline
+
     def _load_project_from_path(self, path: Path) -> None:
-        def read_document():
-            if path.suffix.lower() == ".blab":
-                from blab.project.package import read_package
-
-                return read_package(path, with_results=True)
-            return read_project_file(path), True, None
-
         if self._preparations is not None:
             self._preparations.cancel("preview")
             self._preparations.cancel("system")
@@ -352,7 +385,7 @@ class ProjectWorkflowController(QObject):
             snapshot = deepcopy(document)
 
             def read():
-                payload, include_results, results = read_document()
+                payload, include_results, results = self._read_project_with_results(path)
                 generated = {}
                 for item in generator_documents_from_payload(payload.get("generator_documents")):
                     try:
@@ -364,6 +397,7 @@ class ProjectWorkflowController(QObject):
             def complete(result):
                 if self._project is not document:
                     return
+
                 if self._project != snapshot:
                     self._view.show_status("Project opening discarded because the current project changed")
                     return
@@ -377,12 +411,14 @@ class ProjectWorkflowController(QObject):
             return
         try:
             with self._activities.start("Reading project..."):
-                payload, include_results, results = read_document()
+                payload, include_results, results = self._read_project_with_results(path)
             self._finish_project_load(path, payload, None, include_results, results)
         except Exception as exc:
             self._view.show_error("Open project failed", str(exc))
 
-    def _finish_project_load(self, path, payload, generated_results=None, include_results=True, results=None):
+    def _finish_project_load(
+        self, path, payload, generated_results=None, include_results=True, results=None, *, raise_errors=False
+    ):
         try:
             with self._activities.start("Opening project..."):
                 self._apply_project_payload(payload, generated_results=generated_results)
@@ -398,6 +434,8 @@ class ProjectWorkflowController(QObject):
                 self.mark_project_clean()
                 self._view.show_status(f"Opened project {path}")
         except Exception as exc:
+            if raise_errors:
+                raise
             self._view.show_error("Open project failed", str(exc))
 
     # -- project preferences ------------------------------------------------

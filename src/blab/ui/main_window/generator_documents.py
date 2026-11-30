@@ -18,15 +18,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from blab.generators.application import stage_generation
+from blab.generators.application import generation_document, stage_generation
 from blab.generators.ath import ATH_PROVIDER_ID, with_ath_source_text
 from blab.generators.base import GeneratedGeometry, GenerationCompleted, GeneratorDocument, generated_mesh_id
 from blab.generators.catalog import provider_catalog
 from blab.generators.configuration import configuration_snapshot, project_revision
-from blab.generators.registry import generator_info, restore_generator_document
+from blab.generators.registry import create_generator_document, generator_info, restore_generator_document
 from blab.generators.resources import generated_mesh_name, generated_mesh_names, without_assembly
 from blab.project.model import (
-    new_generator_document,
     replace_generator_document,
     unique_generator_name,
 )
@@ -55,11 +54,7 @@ class GeneratorDocumentsMixin:
         """Commit provider settings and artifact only after the candidate validates."""
         snapshot = self._generation_project_snapshot()
         request = completed.request
-        if request.project_revision != project_revision(snapshot):
-            raise ValueError("Generation discarded because project inputs changed.")
-        document = next((item for item in snapshot.generator_documents if item.id == request.document_id), None)
-        if document is None or document.source != request.source or document.provider_id != request.provider_id:
-            raise ValueError("Generation discarded because the provider source changed.")
+        generation_document(snapshot, completed)
         result = self.apply_saved_source_config_to_result(completed.result, request.mesh_name)
         completed = replace(completed, result=result)
         # Legacy providers retain their existing exterior migration behavior.
@@ -74,6 +69,7 @@ class GeneratorDocumentsMixin:
             self.project = candidate
             self.generated_geometry_by_document_id[request.document_id] = result
             stitching = completed.configuration_patch.get("stitching_config", {})
+
             if "tolerance_mm" in stitching:
                 self.preferences.stitch_tolerance_mm = candidate.project_preferences.stitch_tolerance_mm
             self.discard_channel_config_dialog()
@@ -281,25 +277,10 @@ class GeneratorDocumentsMixin:
         button = self.add_design_button
         self.add_design_menu.popup(button.mapToGlobal(QPoint(0, button.height())))
 
-    def _new_generator_document(self, name, provider_id):
-        if provider_id == ATH_PROVIDER_ID:
-            return new_generator_document(name, "")
-        # Defaults are declarative: creating a design never instantiates a backend.
-        manifest = provider_catalog().package(provider_id).manifest
-        return replace(
-            new_generator_document(
-                name,
-                provider_id=provider_id,
-                provider_schema_version=manifest.source_schema_version,
-                source=deepcopy(manifest.default_source),
-            ),
-            mesh_scale_factor=manifest.mesh_scale_factor,
-        )
-
     def add_generator_document(self, provider_id: str) -> None:
         name = unique_generator_name("design", self.generator_documents)
         try:
-            document = self._new_generator_document(name, provider_id)
+            document = create_generator_document(name, provider_id)
         except ValueError as exc:
             self.show_error("Generator Plugin unavailable", str(exc))
             self.editor_tabs.setCurrentIndex(self.active_generator_document_index())

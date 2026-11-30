@@ -335,6 +335,7 @@ class MainWindow(
             preferences=lambda: self.preferences,
             set_preferences=self._set_preferences,
             new_project_defaults=lambda: self.new_project_defaults,
+            default_generator_provider=lambda: str(self.settings.value("providers/default", "ath")),
             remember_recent=lambda path: self._remember_recent_project(path),
             forget_recent=lambda path: self._remove_recent_project(path),
             activities=self.activities,
@@ -564,7 +565,11 @@ class MainWindow(
         startup("Restoring window layout...")
         self._restore_window_state()
         startup("Starting new project...")
+
         self.new_project()
+        from blab.ui.mcp_runtime import McpRuntime
+
+        self.mcp_runtime = McpRuntime(self)
 
     # -- solve workflow ----------------------------------------------------
     # Buttons, menu actions and the F5/Shift+F5 shortcuts are connected to the
@@ -578,10 +583,6 @@ class MainWindow(
 
     @Slot()
     def cancel_current_operation(self) -> None:
-        if self.preparations.active and not self.solve_controller.active and not self.geometry_controller.active:
-            self.preparations.cancel_all()
-            self.show_status("Preparation cancelled")
-            return
         self.solve_workflow.cancel_current_operation()
 
     @Slot()
@@ -675,6 +676,7 @@ class MainWindow(
         self._save_window_state()
         self.dispose_provider_editors()
         self.provider_host.close()
+        self.mcp_runtime.close()
         self.backend_health.close()
         self.preparations.close()
         self.activities.clear()

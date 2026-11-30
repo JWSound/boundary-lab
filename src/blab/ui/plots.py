@@ -402,6 +402,9 @@ class InteractivePlotCanvas(FigureCanvas):
     def _on_comparison_button_press(self, event) -> None:
         if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT:
             return
+        self.begin_comparison()
+
+    def begin_comparison(self) -> None:
         if self._comparison_active or self._comparison_plot is None:
             return
         current_plot = self._current_plot_state()

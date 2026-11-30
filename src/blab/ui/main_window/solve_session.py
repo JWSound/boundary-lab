@@ -86,7 +86,10 @@ class SolveSession:
         """How many frequencies have results, zero when nothing has run."""
         if self.result_builder is not None:
             return self.result_builder.solved_count
-        return 0 if self.live_dataset is None else self.live_dataset.solved_count
+        if self.live_dataset is not None:
+            return self.live_dataset.solved_count
+
+        return 0 if self.solved_system is None else self.solved_system.solved_count
 
     def has_solved_data(self) -> bool:
         """Whether there is anything a user would be upset to lose."""

@@ -132,6 +132,7 @@ release qualification.
 - [Model Assumptions](docs/Model%20Assumptions.md)
 - [Inputs and Outputs](docs/Inputs%20and%20Outputs.md)
 - [Advanced CLI workflow](docs/advanced/cli-workflow.md)
+- [Local MCP integration](docs/advanced/mcp.md)
 - [Generator Plugin API](docs/advanced/geometry-provider-api.md)
 - [Server developer reference](docs/advanced/boundary-lab-server_advanced.md)
 - [BEAT Engine Core](docs/advanced/beat-engine-core.md)

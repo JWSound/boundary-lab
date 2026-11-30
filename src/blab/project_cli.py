@@ -6,9 +6,7 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -31,19 +29,8 @@ from blab.headless import (
     validation_summary,
 )
 from blab.solve_eta import format_solve_status, format_warm_up_status
-from blab.speaker_package import (
-    SpeakerPackageConfig,
-    SpeakerPackageCoupledRepresentation,
-    SpeakerPackageFidelity,
-    export_speaker_package,
-    prepare_speaker_package_solve,
-    solve_speaker_package_system,
-)
 from blab.speaker_preflight import estimate_level_three_package
-from blab.speaker_symmetry import (
-    expand_speaker_system_for_export,
-    preferred_full_meshes_from_project_payload,
-)
+from blab.speaker_workflow import SpeakerExportOptions, export_speaker_from_project
 
 
 def _build_arg_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -396,83 +383,35 @@ def _speaker_preflight(args: argparse.Namespace) -> None:
 
 
 def _export_speaker(args: argparse.Namespace) -> None:
-    if args.viewport_model is not None:
-        from blab.viewport_model import viewport_model_members
+    def emit(event):
+        if event["event"] == "viewport_warning":
+            print(event["message"], file=sys.stderr)
+        elif args.events == "ndjson":
+            print(json.dumps(event, separators=(",", ":")), flush=True)
+        elif (text := format_solve_event(event)) is not None:
+            print(text, file=sys.stderr, flush=True)
 
-        _, visual = viewport_model_members(args.viewport_model, args.viewport_model_scale)
-        for warning in visual["warnings"]:
-            print(f"Viewport model: {warning}", file=sys.stderr)
-    project = load_headless_project(args.project_file)
-    spec = load_headless_solve_spec(args.request)
-    sphere_angle_deg = min(max(float(project.preferences.balloon_angle_precision_deg), 0.5), 15.0)
-    sphere_point_count = max(int(round(41253.0 / sphere_angle_deg**2)), 1)
-    fidelity = SpeakerPackageFidelity.parse(args.fidelity)
-    coupled_representation = SpeakerPackageCoupledRepresentation.CONTINUOUS_ROM
-    backend_id = resolve_headless_backend(args.backend, julia_executable=args.julia_executable)
-    temporary: tempfile.TemporaryDirectory[str] | None = None
-    try:
-        if fidelity >= SpeakerPackageFidelity.COUPLED and project.symmetry != "off":
-            temporary = tempfile.TemporaryDirectory(prefix="blab-speaker-full-")
-            expanded = expand_speaker_system_for_export(
-                project.physical_system,
-                symmetry=project.symmetry,
-                output_dir=temporary.name,
-                preferred_full_mesh_by_name=preferred_full_meshes_from_project_payload(project.payload),
-            )
-            channel_by_component = {
-                component_id: project.component_channel_by_id.get(source_id, "main")
-                for component_id, source_id in expanded.component_source_ids.items()
-            }
-            project = replace(
-                project,
-                physical_system=expanded.system,
-                symmetry="off",
-                component_channel_by_id=channel_by_component,
-            )
-        prepared = prepare_headless_solve(project, spec, backend_id=backend_id)
-        prepared = prepare_speaker_package_solve(
-            prepared,
-            fidelity=fidelity,
-            coupled_representation=coupled_representation,
-            sphere_point_count=sphere_point_count,
-            sphere_radius_m=project.preferences.polar_observation_distance_m,
-            training_band_hz=(project.preferences.freq_min_hz, project.preferences.freq_max_hz),
-            speaker_rom_rank=args.speaker_rom_rank,
-            speaker_rom_training_count=args.speaker_rom_training_count,
-            speaker_rom_validation_count=args.speaker_rom_validation_count,
-        )
+    options = SpeakerExportOptions(
+        output=args.output,
+        name=args.name,
+        fidelity=args.fidelity,
+        viewport_model=args.viewport_model,
+        viewport_model_scale=args.viewport_model_scale,
+        backend=args.backend,
+        julia_executable=args.julia_executable,
+        julia_threads=args.julia_threads,
+        pattern_max_solves=args.pattern_max_solves,
+        speaker_rom_rank=args.speaker_rom_rank,
+        speaker_rom_training_count=args.speaker_rom_training_count,
+        speaker_rom_validation_count=args.speaker_rom_validation_count,
+    )
+    summary = export_speaker_from_project(
+        load_headless_project(args.project_file),
+        load_headless_solve_spec(args.request),
+        options,
+        event_callback=emit,
+    )
 
-        def emit(event: dict[str, Any]) -> None:
-            if args.events == "ndjson":
-                print(json.dumps(event, separators=(",", ":")), flush=True)
-            elif (text := format_solve_event(event)) is not None:
-                print(text, file=sys.stderr, flush=True)
-
-        solve_options = dict(
-            event_callback=emit, julia_executable=args.julia_executable, julia_threads=args.julia_threads
-        )
-        solved = solve_speaker_package_system(prepared, max_solves=args.pattern_max_solves, **solve_options)
-        result = export_speaker_package(
-            solved,
-            SpeakerPackageConfig(
-                output_path=args.output,
-                name=args.name or project.physical_system.name,
-                fidelity=fidelity,
-                coupled_representation=coupled_representation,
-                viewport_model_path=args.viewport_model,
-                viewport_model_scale_to_m=args.viewport_model_scale,
-            ),
-        )
-    finally:
-        if temporary is not None:
-            temporary.cleanup()
-    summary = {
-        "event": "package_completed",
-        "output": str(result.path),
-        "fidelity": result.fidelity.cli_name,
-        "frequency_count": result.frequency_count,
-        "excitation_count": result.excitation_count,
-    }
     if args.events == "ndjson":
         print(json.dumps(summary, separators=(",", ":")), flush=True)
     else:

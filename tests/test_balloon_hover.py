@@ -1,21 +1,23 @@
 import numpy as np
 
 from blab.balloon import BalloonPrepConfig, prepare_balloon_data
+from blab.balloon_analysis import (
+    _balloon_isobar_slice,
+    _balloon_radar_slice,
+    _front_angle_meshes,
+    _superellipse_radius,
+    _wavefront_shape_summary,
+)
 from blab.ui.balloon import (
     HORIZONTAL_ANGLE_SCALAR_NAME,
     SPL_SCALAR_NAME,
     VERTICAL_ANGLE_SCALAR_NAME,
     _balloon_angle_arrays,
     _balloon_hover_text,
-    _balloon_isobar_slice,
-    _balloon_radar_slice,
     _contour_levels,
-    _front_angle_meshes,
     _protractor_basis,
     _protractor_line_specs,
     _protractor_ring_radii,
-    _superellipse_radius,
-    _wavefront_shape_summary,
 )
 
 

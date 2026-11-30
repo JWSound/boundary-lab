@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
@@ -47,6 +49,9 @@ from blab.ui.settings import (
     normalize_field_translation_target_fps,
     normalize_live_plot_quality,
 )
+
+if TYPE_CHECKING:
+    from blab.mcp.settings import McpSettings
 
 CROSSOVER_TYPE_OPTIONS = [
     ("Off", None),
@@ -181,9 +186,17 @@ def _settings_section(title: str, rows: tuple[tuple[str, QWidget] | tuple[str, Q
 
 
 class PreferencesDialog(QDialog):
-    def __init__(self, preferences: GuiPreferences, parent: QWidget | None = None):
+    def __init__(
+        self,
+        preferences: GuiPreferences,
+        parent: QWidget | None = None,
+        *,
+        mcp_runtime=None,
+        apply_changes: Callable[[GuiPreferences, McpSettings | None], bool] | None = None,
+    ):
         super().__init__(parent)
         self._preferences = preferences
+        self._apply_changes = apply_changes
         self.setWindowTitle("Preferences")
 
         self.theme_combo = QComboBox()
@@ -249,6 +262,10 @@ class PreferencesDialog(QDialog):
         )
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+
+        if apply_changes is not None:
+            buttons.addButton(QDialogButtonBox.Apply).clicked.connect(self.apply)
+
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -295,7 +312,35 @@ class PreferencesDialog(QDialog):
             )
         )
         layout.addWidget(_settings_section("Appearance", (("Theme", self.theme_combo),)))
+        self.mcp_preferences = None
+        if mcp_runtime is not None:
+            from blab.ui.mcp_preferences import McpPreferences
+
+            self.mcp_preferences = McpPreferences(mcp_runtime.settings, mcp_runtime.status)
+            layout.addWidget(self.mcp_preferences)
+
         layout.addWidget(buttons)
+
+    def apply(self) -> bool:
+        if self._apply_changes is None:
+            return True
+
+        preferences = self.preferences()
+        mcp_settings = self.mcp_preferences.settings() if self.mcp_preferences is not None else None
+
+        if not self._apply_changes(preferences, mcp_settings):
+            return False
+
+        self._preferences = preferences
+
+        if self.mcp_preferences is not None:
+            self.mcp_preferences.mark_applied()
+
+        return True
+
+    def accept(self) -> None:
+        if self.apply():
+            super().accept()
 
     def preferences(self) -> GuiPreferences:
         return replace(
