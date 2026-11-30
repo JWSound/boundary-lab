@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
@@ -171,6 +173,25 @@ def test_preview_axis_length_scales_with_mesh_bounds() -> None:
 
     assert _preview_axis_length(points) > 3.0
     assert _preview_axis_length(np.empty((0, 3))) == 1.0
+
+
+def test_preview_rotation_center_ignores_hidden_meshes_and_overlays() -> None:
+    def record(bounds, *, visible=True, **options):
+        actor = SimpleNamespace(GetBounds=lambda: bounds, GetVisibility=lambda: visible)
+        return mesh_preview_module._PreviewActorRecord(actor, "box", ("box", None), None, **options)
+
+    away = (100, 110, 100, 110, 100, 110)
+    preview = SimpleNamespace(
+        _actor_records=[
+            record((-4, -2, 0, 2, 1, 3)),
+            record((0, 4, 2, 6, -1, 1)),
+            record(away, visible=False),
+            record(away, diagnostic=True),
+            record(away, motion_arrow=True),
+        ]
+    )
+
+    assert MeshPreview._visible_mesh_center(preview) == pytest.approx((0, 3, 1))
 
 
 def test_preview_home_camera_projects_axes_for_speaker_forward_orientation() -> None:

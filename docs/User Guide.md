@@ -59,6 +59,9 @@ The red, blue, and yellow axes represent X, Y, and Z. The acoustic reference
 axis is +Z, and observation points are positioned relative to the global
 origin. Use **Meshes** to change a mesh's scale or XYZ translation.
 
+On a macOS trackpad, move two fingers over the 3D view to pan, pinch to zoom,
+or twist two fingers to rotate around the center of the visible mesh.
+
 For a coupled system, the two buttons in the preview title bar can isolate the
 bounded interior or unbounded exterior region. They are disabled when the
 project does not contain the corresponding region type.
