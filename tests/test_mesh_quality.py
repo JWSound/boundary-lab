@@ -5,7 +5,11 @@ import numpy as np
 import pytest
 
 from blab.mesh_data import MeshData
-from blab.mesh_quality import inspect_near_coincident_vertices, repair_near_coincident_vertices
+from blab.mesh_quality import (
+    inspect_near_coincident_vertices,
+    mesh_solve_failure_message,
+    repair_near_coincident_vertices,
+)
 from blab.physical_model import AcousticRegion, AcousticRegionKind, MeshPurpose, MeshResource, PhysicalSystem
 from blab.project.model import ImportedMeshState
 from blab.ui.mesh_assembly import MeshAssemblyService
@@ -49,6 +53,16 @@ def test_fem_meshes_are_not_offered_surface_cleanup():
     system = sliver_system()
     system = replace(system, meshes=(replace(system.meshes[0], purpose=MeshPurpose.FEM_VOLUME),))
     assert not inspect_near_coincident_vertices(system)
+
+
+def test_nonfinite_matrix_error_suggests_checking_mesh():
+    error = "BEAT Engine (Apple Metal) could not run the solve. ArgumentError: matrix contains Infs or NaNs"
+
+    message = mesh_solve_failure_message(error)
+
+    assert "thin or degenerate surface triangles" in message
+    assert "remesh the affected surfaces" in message
+    assert message.endswith(error)
 
 
 def test_cleanup_rejects_removing_a_physical_surface():

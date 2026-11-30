@@ -350,8 +350,8 @@ class MeshWorkflowMixin:
             self,
             "Mesh quality warning",
             (
-                "The cleaned mesh contains extremely thin triangles that may make the "
-                "BEAT Engine produced non-finite results.\n\n"
+                "The cleaned mesh contains extremely thin triangles that can make the solver matrix non-finite, "
+                "particularly with Float32.\n\n"
                 f"Thin triangles: {warning.sliver_triangles}\n"
                 f"Float32-singular triangles: {warning.float32_singular_triangles}\n"
                 f"Worst triangle: {warning.worst_triangle_index}\n"

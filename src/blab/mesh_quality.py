@@ -137,6 +137,13 @@ def repair_near_coincident_vertices(resource, issue, *, symmetry):
 
 
 def mesh_solve_failure_message(message: str) -> str:
+    if "matrix contains infs or nans" in message.lower():
+        return (
+            "The solver assembled a matrix with non-finite entries. Extremely thin or degenerate surface triangles "
+            "can cause this, particularly with Float32. Check the mesh quality and remesh the affected surfaces "
+            "or adjust the geometry before retrying.\n\n" + message
+        )
+
     if "SingularException" in message or "singular matrix" in message.lower():
         return (
             "The solver could not solve the mesh equations (singular matrix). "
