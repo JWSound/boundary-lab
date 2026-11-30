@@ -297,8 +297,6 @@ class MainWindow(
         self.solve_controller = SolveController(self)
         self.backend_health = BackendHealthController(self, preferences=lambda: self.preferences)
         self.backend_health.capability_changed.connect(self.mesh_state_changed)
-        self.backend_health.availability_failed.connect(lambda message: self.status_label.setText(message))
-        QTimer.singleShot(0, self.backend_health.check_selected_backend)
         self._apply_theme()
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
@@ -570,6 +568,10 @@ class MainWindow(
         from blab.ui.mcp_runtime import McpRuntime
 
         self.mcp_runtime = McpRuntime(self)
+
+        # Splash updates process events during construction, before the status label exists.
+        self.backend_health.availability_failed.connect(self.show_status)
+        QTimer.singleShot(0, self.backend_health.check_selected_backend)
 
     # -- solve workflow ----------------------------------------------------
     # Buttons, menu actions and the F5/Shift+F5 shortcuts are connected to the
