@@ -60,28 +60,33 @@ class BackendHealthController(QObject):
 
     def _error(self, error) -> None:
         if error == QProcess.FailedToStart and self._probe is not None:
+            program = self._probe.program()
             self._output += self._probe.errorString()
-            self._complete(False)
+            self._complete(False, f"Metal check could not start Julia ({program}).")
 
     def _timeout(self) -> None:
         self._output += "\nMetal availability check timed out."
         self.close()
         self._report_failure()
 
-    def _complete(self, available: bool) -> None:
+    def _complete(self, available: bool, message: str | None = None) -> None:
         self._timer.stop()
         process, self._probe = self._probe, None
+
         if process is None:
             return
+
         process.deleteLater()
         self._metal_available = available
-        if not available:
-            self._report_failure()
 
-    def _report_failure(self) -> None:
+        if not available:
+            self._report_failure(message)
+
+    def _report_failure(self, message: str | None = None) -> None:
         logging.getLogger(__name__).warning("Metal availability check failed: %s", self._output)
+
         if self._read_preferences().solve_backend == "beat_metal":
-            self.availability_failed.emit("Metal is unavailable. Select CPU in Preferences to continue.")
+            self.availability_failed.emit(message or "Metal is unavailable. Select CPU in Preferences to continue.")
 
     def close(self) -> None:
         self._timer.stop()

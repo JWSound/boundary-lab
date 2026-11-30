@@ -50,6 +50,26 @@ def test_metal_check_is_async_and_only_reports_failure(qapp, monkeypatch, code):
         controller.close()
 
 
+def test_metal_reports_when_julia_cannot_start(qapp, monkeypatch, tmp_path):
+    from PySide6.QtTest import QSignalSpy
+
+    import blab.ui.main_window.backend_health as health
+
+    julia = tmp_path / "missing-julia"
+    monkeypatch.setattr(health.sys, "platform", "darwin")
+    monkeypatch.setenv("BLAB_PACKAGED_BACKENDS", "cpu,metal")
+    monkeypatch.setenv("BLAB_JULIA_EXE", str(julia))
+    controller = BackendHealthController(None, preferences=lambda: GuiPreferences(solve_backend="beat_metal"))
+    failures = QSignalSpy(controller.availability_failed)
+
+    try:
+        controller.check_selected_backend()
+        assert failures.count() or failures.wait(5000)
+        assert failures.at(0) == [f"Metal check could not start Julia ({julia})."]
+    finally:
+        controller.close()
+
+
 def test_cpu_selection_does_not_start_metal_probe(qapp, monkeypatch):
     import blab.ui.main_window.backend_health as health
 
