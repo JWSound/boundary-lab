@@ -113,6 +113,12 @@ class _SnapshotsTree(QTreeWidget):
         return target, DropPosition.BEFORE if position.y() < rect.center().y() else DropPosition.AFTER
 
 
+#: Tooltip of "Edit channel settings…" on Latest, whose settings are the project's.
+EDIT_LATEST_CHANNEL_SETTINGS_TOOLTIP = "Edits the project's channel settings, as the Channels button does"
+#: Tooltip of "Edit channel settings…" on an entry that is neither Latest, Main nor an Overlay.
+EDIT_CHANNEL_SETTINGS_DISABLED_TOOLTIP = "Make it Main or an Overlay to edit its channel settings"
+
+
 class SnapshotsPanel(QWidget):
     """Tree of the Snapshot list: name (inline rename), Main, Overlay and Latest's copy button."""
 
@@ -120,6 +126,8 @@ class SnapshotsPanel(QWidget):
     add_measurement_requested = Signal()
     #: Edit… on a Measurement (its entry id); the window reopens the pop-up for it.
     edit_measurement_requested = Signal(str)
+    #: "Edit channel settings…" on an entry (its id); the window opens its channel settings dialog.
+    edit_channel_settings_requested = Signal(str)
 
     def __init__(self, controller, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -188,6 +196,8 @@ class SnapshotsPanel(QWidget):
         self.edit_measurement_action = QAction("Edit…", self)
         self.edit_measurement_action.setToolTip("Change this Measurement's channels, settings and files")
         self.edit_measurement_action.triggered.connect(self._edit_current_measurement)
+        self.edit_channel_settings_action = QAction("Edit channel settings…", self)
+        self.edit_channel_settings_action.triggered.connect(self._edit_current_channel_settings)
         self.tree.addActions((self.rename_action, self.delete_action))
 
         self.new_snapshots_combo = QComboBox(self)
@@ -262,7 +272,7 @@ class SnapshotsPanel(QWidget):
         try:
             self.controller.snapshots.group(item.data(NAME_COLUMN, ID_ROLE))
         except KeyError:
-            actions = [self.rename_action, self.delete_action, self.new_group_action]
+            actions = [self.edit_channel_settings_action, self.rename_action, self.delete_action, self.new_group_action]
             if self.controller.snapshots.entry(item.data(NAME_COLUMN, ID_ROLE)).is_measurement:
                 return [self.edit_measurement_action, *actions]
             if self.reduce_action.isEnabled():
@@ -403,6 +413,15 @@ class SnapshotsPanel(QWidget):
         )
         self.restore_action.setEnabled(entry is not None and self.controller.can_restore_inputs(entry.id))
         self.edit_measurement_action.setEnabled(entry is not None and entry.is_measurement)
+        editable = entry is not None and self.controller.snapshots.can_edit_channel_settings(entry.id)
+        self.edit_channel_settings_action.setEnabled(editable)
+        if entry is None or (editable and not entry.is_latest):
+            tooltip = ""
+        else:
+            tooltip = (
+                EDIT_LATEST_CHANNEL_SETTINGS_TOOLTIP if entry.is_latest else EDIT_CHANNEL_SETTINGS_DISABLED_TOOLTIP
+            )
+        self.edit_channel_settings_action.setToolTip(tooltip)
         has_entries = bool(self.controller.snapshots.entries_in_list_order())
         self.add_measurement_button.setEnabled(has_entries)
         self.add_measurement_button.setToolTip(
@@ -421,6 +440,11 @@ class SnapshotsPanel(QWidget):
         entry = self.current_entry()
         if entry is not None and entry.is_measurement:
             self.edit_measurement_requested.emit(entry.id)
+
+    def _edit_current_channel_settings(self) -> None:
+        entry = self.current_entry()
+        if entry is not None:
+            self.edit_channel_settings_requested.emit(entry.id)
 
     def _rename_current(self) -> None:
         item = self.tree.currentItem()

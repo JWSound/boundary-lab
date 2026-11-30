@@ -22,13 +22,12 @@ class MainDisplayMixin:
         """Redraw every result view from Main (nothing while a solve is running)."""
         if self.snapshots.solve_running:
             return
-        self.discard_channel_config_dialog()
         self.clear_plots()
         entry = self.snapshots.displayed_entry
         if entry is None:
             return
         session = self._solve_session()
-        for key, value in copy_results(entry.content.results).items():
+        for key, value in copy_results(self.entry_content(entry).results).items():
             setattr(session, key, value)
         self.set_plot_exports_available(True)
         self.restored_project_results()
@@ -43,7 +42,7 @@ class MainDisplayMixin:
         entry = self.snapshots.displayed_entry
         if entry is None:
             return self.channel_configs()
-        return tuple(entry.content.channel_configs)
+        return tuple(self.entry_content(entry).channel_configs)
 
     def displayed_component_channel_by_id(self) -> dict[str, str]:
         """Component-to-channel map of what the views show: Main's solve inputs, otherwise the project's."""

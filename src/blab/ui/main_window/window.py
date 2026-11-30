@@ -315,6 +315,8 @@ class MainWindow(
             restore_inputs=lambda entry, store: self.project_workflow.restore_snapshot_inputs(entry, store),
         )
         self.snapshots.main_changed.connect(self._display_main)
+        self.snapshots.list_replaced.connect(self.discard_entry_channel_config_dialog)
+        self.snapshots.changed.connect(self.close_channel_config_dialog_of_hidden_entry)
         self.snapshots.changed.connect(self.refresh_overlays)
         self.snapshots.list_replaced.connect(self.discard_measurement_dialog)
         self.solve_workflow = SolveWorkflowController(
@@ -400,6 +402,7 @@ class MainWindow(
         self.snapshots_panel = SnapshotsPanel(self.snapshots)
         self.snapshots_panel.add_measurement_requested.connect(self.open_measurement_dialog)
         self.snapshots_panel.edit_measurement_requested.connect(self.edit_measurement)
+        self.snapshots_panel.edit_channel_settings_requested.connect(self.open_entry_channel_config)
         self._apply_field_preferences()
         self.observation_plane_controller = ObservationPlaneController(
             self,

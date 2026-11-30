@@ -62,14 +62,26 @@ class MeasurementDataset(LiveSolveDataset):
 
 
 def synthesize_channels(
-    dataset: LiveSolveDataset, channels: tuple[ChannelConfig, ...], *, reference_angle_deg: float
+    dataset: LiveSolveDataset,
+    channels: tuple[ChannelConfig, ...],
+    *,
+    reference_angle_deg: float,
+    flat_target_enabled: bool | None = None,
 ) -> None:
-    """Apply ``channels`` to ``dataset``; a solve takes ``reference_angle_deg``, a Measurement keeps its own."""
+    """Apply ``channels`` to ``dataset``.
+
+    A solve takes ``reference_angle_deg`` and the project's ``flat_target_enabled`` (None: keep its own); a
+    Measurement keeps its own flat target and reference angle.
+    """
 
     if isinstance(dataset, MeasurementDataset):
         dataset.set_channel_synthesis(channels)
     else:
-        dataset.set_channel_synthesis(channels, flat_target_reference_angle_deg=reference_angle_deg)
+        dataset.set_channel_synthesis(
+            channels,
+            flat_target_reference_angle_deg=reference_angle_deg,
+            flat_target_enabled=flat_target_enabled,
+        )
 
 
 def measurement_dataset(

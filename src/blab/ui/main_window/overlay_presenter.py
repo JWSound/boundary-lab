@@ -48,8 +48,8 @@ class _CachedProjection:
     key: Any
     value: Any
 
-    def fits(self, entry: SnapshotEntry, key: Any) -> bool:
-        return self.content is entry.content and self.key == key
+    def fits(self, content: SnapshotContent, key: Any) -> bool:
+        return self.content is content and self.key == key
 
 
 class OverlayPresenterMixin:
@@ -82,6 +82,18 @@ class OverlayPresenterMixin:
             if plot_entry.plot_id not in NON_CURVE_PLOTS:
                 plot_entry.widget.set_overlays(by_plot.get(plot_entry.plot_id, ()))
         self.refresh_isobar_entries()
+
+    def redraw_entry(self, entry: SnapshotEntry) -> None:
+        """Redraw everything that shows ``entry``: Main's views, or its Overlay curves and the Isobar plots showing it."""
+        if entry is self.snapshots.displayed_entry:
+            self._display_main()
+            return
+        if not self._snapshot_list.is_overlay(entry.id):
+            return
+        self.refresh_overlays()
+        for plot_id in NON_CURVE_PLOTS:
+            if self.shown_isobar_entry(self._isobar_plot_for_id(plot_id)) is entry:
+                self.redraw_isobar(plot_id)
 
     def refresh_isobar_entries(self) -> None:
         """List Main and the Overlays in both Isobar dropdowns; redraw a plot whose entry left the list.
@@ -159,9 +171,10 @@ class OverlayPresenterMixin:
     def _overlay_isobar_projection(self, entry: SnapshotEntry) -> VisualizationProjection | None:
         """An Overlay's final-resolution projection for the Isobar plots, cached per entry."""
         options = self._projection_options(FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES)
+        content = self.entry_content(entry)
         cached = self._isobar_projection_cache.get(entry.id)
-        if cached is None or not cached.fits(entry, options):
-            cached = _CachedProjection(entry.content, options, self._project_entry(entry, options))
+        if cached is None or not cached.fits(content, options):
+            cached = _CachedProjection(content, options, self._project_entry(entry, options))
             self._isobar_projection_cache = {**self._isobar_projection_cache, entry.id: cached}
         return cached.value
 
@@ -205,20 +218,23 @@ class OverlayPresenterMixin:
 
     def _overlay_plot_states(self, entry: SnapshotEntry, cached: _CachedProjection | None) -> _CachedProjection:
         key = self._overlay_projection_key()
-        if cached is not None and cached.fits(entry, key):
+        content = self.entry_content(entry)
+        if cached is not None and cached.fits(content, key):
             return cached
         projection = self._project_entry(entry, key[0])
         states = {} if projection is None else self._overlay_states_by_plot(projection)
-        return _CachedProjection(entry.content, key, states)
+        return _CachedProjection(content, key, states)
 
     def _project_entry(self, entry: SnapshotEntry, options) -> VisualizationProjection | None:
-        results = copy_results(entry.content.results)
+        """An entry's projection with its own settings (an open dialog's preview of them, see ``entry_content``)."""
+        content = self.entry_content(entry)
+        results = copy_results(content.results)
         dataset = results.get("live_dataset")
         if dataset is None or dataset.solved_count == 0:
             return None
         return self.result_projection_service.prepare(
             dataset,
-            tuple(entry.content.channel_configs),
+            tuple(content.channel_configs),
             options,
             transducer_motion=results.get("transducer_motion"),
             electrical_impedance=results.get("electrical_impedance"),
