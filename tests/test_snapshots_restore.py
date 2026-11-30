@@ -190,10 +190,10 @@ def test_restoring_while_a_snapshot_is_main_leaves_main_and_latest_displays_unch
     np.testing.assert_allclose(_on_axis_db(main_window), latest_db, atol=1e-3)
 
 
-def test_after_restoring_a_snapshot_the_channel_editor_on_latest_shows_and_keeps_latest_settings(
+def test_after_restoring_a_snapshot_the_channels_button_applies_the_project_settings_to_latest(
     main_window, monkeypatch, restore_root, cabinet
 ) -> None:
-    """Spec story 18: the editor edits Main's own settings, also when the project's differ after a restore."""
+    """Spec story 44: the Channels button edits the project's settings and Latest's, which differ after a restore."""
     main_window._update_project_preferences(normalized_channel_correction=False)
     _use_imported_mesh(main_window, cabinet, level_db=-6.0)
     fake_solve(main_window)
@@ -213,10 +213,11 @@ def test_after_restoring_a_snapshot_the_channel_editor_on_latest_shows_and_keeps
 
     main_window.open_channel_config()
     dialog = main_window.channel_config_dialog
-    assert dialog.channels() == latest_channels
+    restored_channels = main_window.channel_configs()
+    assert dialog.channels() == restored_channels
 
     dialog.apply()
 
-    assert latest.content.channel_configs == latest_channels
-    assert main_window.channel_configs() == latest_channels
-    np.testing.assert_allclose(_on_axis_db(main_window), before_db, atol=1e-3)
+    assert latest.content.channel_configs == restored_channels
+    assert main_window.channel_configs() == restored_channels
+    np.testing.assert_allclose(before_db - _on_axis_db(main_window), 6.0, atol=1e-3)

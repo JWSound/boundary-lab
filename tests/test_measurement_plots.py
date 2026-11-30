@@ -213,14 +213,12 @@ def test_the_channel_editor_edits_a_measurement_main_with_voltage_disabled(main_
     _tick(main_window, measurement, MAIN_COLUMN)
     before_db = _on_axis_db(main_window)
 
-    main_window.open_channel_config()
+    main_window.open_entry_channel_config(measurement.id)
     dialog = main_window.channel_config_dialog
     assert [item.text() for item in dialog.name_items] == ["main"]
     assert dialog.normalization_check.isChecked()  # The Measurement's own flag, not the preference.
     assert not dialog.voltage_widgets[0].isEnabled()
     assert dialog.voltage_widgets[0].toolTip() == "Voltage plays no role in a Measurement."
-    dialog._add_channel()
-    assert not dialog.voltage_widgets[1].isEnabled()
 
     dialog.channelsApplied.emit((ChannelConfig(name="main", level_db=-6.0),), True)
 

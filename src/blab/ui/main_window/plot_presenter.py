@@ -254,6 +254,7 @@ class PlotPresenterMixin:
             spin_vertical_reference_angle_deg=self.preferences.spin_vertical_reference_angle,
             min_db=self.preferences.spl_min_db,
             max_db=self.preferences.spl_max_db,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
         )
 
     def _requested_max_spl_limits(self):

@@ -33,6 +33,8 @@ class ProjectionOptions:
     spin_vertical_reference_angle_deg: float
     min_db: float
     max_db: float
+    #: The project's flat-target switch for a solve; None keeps the dataset's own. A Measurement keeps its own.
+    flat_target_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -294,7 +296,12 @@ class ResultProjectionService:
         interface_velocity: InterfaceVelocityDataset | None = None,
         interface_radiation: InterfaceRadiationDataset | None = None,
     ) -> VisualizationProjection | None:
-        synthesize_channels(dataset, channels, reference_angle_deg=options.horizontal_reference_angle_deg)
+        synthesize_channels(
+            dataset,
+            channels,
+            reference_angle_deg=options.horizontal_reference_angle_deg,
+            flat_target_enabled=options.flat_target_enabled,
+        )
         excursion = None
         if transducer_motion is not None:
             excursion_arrays = transducer_motion.as_excursion_arrays(dataset)
