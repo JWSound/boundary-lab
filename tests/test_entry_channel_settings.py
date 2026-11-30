@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 from blab.config import ChannelConfig
 from blab.ui.snapshots_panel import MAIN_COLUMN, OVERLAY_COLUMN
 from fake_solve import drop_previous_snapshot, fake_solve
+from test_measurement_plots import _measurement
 
 DISABLED_TOOLTIP = "Make it Main or an Overlay to edit its channel settings"
 ON_AXIS = "on_axis_frequency_response"
@@ -86,18 +87,18 @@ def _isobar_image(main_window) -> np.ndarray:
     return np.asarray(shown.get_array(), dtype=float).copy()
 
 
-def test_edit_channel_settings_is_enabled_only_on_latest_main_and_overlays(main_window) -> None:
+def test_edit_channel_settings_is_enabled_only_on_latest_main_and_overlays(main_window, tmp_path) -> None:
     snapshot, latest = _snapshot_and_latest(main_window)
-    other = main_window.snapshots.copy_latest()
+    measurement = _measurement(main_window, tmp_path)
 
-    for entry in (snapshot, other):
+    for entry in (snapshot, measurement):
         action = _edit_action(main_window, entry)
         assert not action.isEnabled()
         assert action.toolTip() == DISABLED_TOOLTIP
 
     _tick(main_window, snapshot, OVERLAY_COLUMN)
-    _tick(main_window, other, MAIN_COLUMN)
-    for entry in (snapshot, other):
+    _tick(main_window, measurement, MAIN_COLUMN)
+    for entry in (snapshot, measurement):
         action = _edit_action(main_window, entry)
         assert action.isEnabled()
         assert action.toolTip() == "Edit channel settings"  # No tooltip of its own: Qt shows the text.
@@ -109,7 +110,7 @@ def test_edit_channel_settings_is_enabled_only_on_latest_main_and_overlays(main_
     assert main_window.channel_config_dialog.windowTitle() == "Channel settings – Project"
 
 
-def test_an_entrys_dialog_names_it_and_keeps_its_channel_list_fixed(main_window) -> None:
+def test_an_entrys_dialog_names_it_and_keeps_its_channel_list_fixed(main_window, tmp_path) -> None:
     snapshot, _latest = _snapshot_and_latest(main_window)
     _tick(main_window, snapshot, OVERLAY_COLUMN)
 
@@ -124,6 +125,15 @@ def test_an_entrys_dialog_names_it_and_keeps_its_channel_list_fixed(main_window)
     assert dialog.normalization_check.toolTip() == (
         "Flat-target normalization is a project setting; change it with the Channels button"
     )
+
+    measurement = _measurement(main_window, tmp_path, flat_target=True)
+    _tick(main_window, measurement, OVERLAY_COLUMN)
+    dialog = _open_entry_dialog(main_window, measurement)
+
+    assert dialog.windowTitle() == f"Channel settings – '{measurement.name}'"
+    assert not dialog.add_button.isEnabled()
+    assert not dialog.voltage_widgets[0].isEnabled()
+    assert dialog.normalization_check.isEnabled() and dialog.normalization_check.isChecked()
 
 
 def test_an_overlays_dialog_previews_live_close_restores_and_apply_stores(main_window) -> None:
