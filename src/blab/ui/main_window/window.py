@@ -8,6 +8,7 @@ from typing import Callable
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QLabel,
     QMainWindow,
@@ -36,6 +37,7 @@ from blab.ui.dialogs import (
     ChannelConfigDialog,
     MeshDialogEntry,
 )
+from blab.ui.drag_drop import project_drop_path
 from blab.ui.electrical_impedance_plot import ElectricalImpedanceCanvas
 from blab.ui.excursion_plot import (
     ExcursionCanvas,
@@ -99,6 +101,8 @@ from blab.ui.settings import (
     project_preferences_from_gui,
     settings_int,
 )
+
+_FILE_DROP_EVENTS = (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop)
 
 
 class MainWindow(
@@ -297,8 +301,6 @@ class MainWindow(
         self.solve_controller = SolveController(self)
         self.backend_health = BackendHealthController(self, preferences=lambda: self.preferences)
         self.backend_health.capability_changed.connect(self.mesh_state_changed)
-        self.backend_health.availability_failed.connect(lambda message: self.status_label.setText(message))
-        QTimer.singleShot(0, self.backend_health.check_selected_backend)
         self._apply_theme()
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
@@ -335,6 +337,7 @@ class MainWindow(
             preferences=lambda: self.preferences,
             set_preferences=self._set_preferences,
             new_project_defaults=lambda: self.new_project_defaults,
+            default_generator_provider=lambda: str(self.settings.value("providers/default", "ath")),
             remember_recent=lambda path: self._remember_recent_project(path),
             forget_recent=lambda path: self._remove_recent_project(path),
             activities=self.activities,
@@ -374,7 +377,6 @@ class MainWindow(
         self.editor_tabs.currentChanged.connect(self.editor_pages.setCurrentIndex)
         self.editor_tabs.currentChanged.connect(self._on_active_generator_tab_changed)
         self.editor_tabs.tabCloseRequested.connect(self._remove_generator_document_at)
-        self.editor_tabs.installEventFilter(self)
 
         startup("Creating mesh preview...")
         from blab.ui.mesh_preview import MeshPreview
@@ -564,7 +566,19 @@ class MainWindow(
         startup("Restoring window layout...")
         self._restore_window_state()
         startup("Starting new project...")
+
         self.new_project()
+        from blab.ui.mcp_runtime import McpRuntime
+
+        self.mcp_runtime = McpRuntime(self)
+
+        # Native viewports and text editors can accept URLs before they reach the window.
+        self.setAcceptDrops(True)
+        QApplication.instance().installEventFilter(self)
+
+        # Splash updates process events during construction, before the status label exists.
+        self.backend_health.availability_failed.connect(self.show_status)
+        QTimer.singleShot(0, self.backend_health.check_selected_backend)
 
     # -- solve workflow ----------------------------------------------------
     # Buttons, menu actions and the F5/Shift+F5 shortcuts are connected to the
@@ -578,10 +592,6 @@ class MainWindow(
 
     @Slot()
     def cancel_current_operation(self) -> None:
-        if self.preparations.active and not self.solve_controller.active and not self.geometry_controller.active:
-            self.preparations.cancel_all()
-            self.show_status("Preparation cancelled")
-            return
         self.solve_workflow.cancel_current_operation()
 
     @Slot()
@@ -659,7 +669,23 @@ class MainWindow(
         self.connect_dpi_signals()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt override
-        if watched is self.editor_tabs and event.type() == QEvent.Type.MouseButtonDblClick:
+        event_type = event.type()
+
+        if event_type in _FILE_DROP_EVENTS and isinstance(watched, QWidget):
+            window = watched.window()
+
+            if window is self or (isinstance(window, QDockWidget) and window.parentWidget() is self):
+                path = project_drop_path(event)
+
+                if path is not None:
+                    event.acceptProposedAction()
+
+                    if event_type == QEvent.Type.Drop:
+                        # Let Qt finish the drop before showing any unsaved-changes dialog.
+                        QTimer.singleShot(0, self, lambda: self.project_workflow.open_selected_project(path))
+                    return True
+
+        if watched is self.editor_tabs and event_type == QEvent.Type.MouseButtonDblClick:
             index = self.editor_tabs.tabAt(event.position().toPoint())
             if 0 <= index < len(self.generator_documents):
                 self.editor_tabs.setCurrentIndex(index)
@@ -671,10 +697,12 @@ class MainWindow(
         if not self._confirm_unsaved_project_changes("close"):
             event.ignore()
             return
+        QApplication.instance().removeEventFilter(self)
         self._save_preferences()
         self._save_window_state()
         self.dispose_provider_editors()
         self.provider_host.close()
+        self.mcp_runtime.close()
         self.backend_health.close()
         self.preparations.close()
         self.activities.clear()

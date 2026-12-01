@@ -17,6 +17,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 
+from blab.ath_setup import ath_batch_diagnostics
 from blab.config import RadiatorConfig
 from blab.mesh_clean import (
     AREA_TOL,
@@ -244,8 +245,9 @@ class AthProcessRunner:
             geo_path.write_text(stdout, encoding="utf-8", newline="")
 
         returncode = 0 if process is None else process.returncode
+
         if returncode != 0:
-            message = stderr.strip() or stdout.strip()
+            message = ath_batch_diagnostics(stderr) or stdout.strip()
             raise RuntimeError(f"Ath failed with exit code {returncode}: {message}")
 
         if not stdout.strip():

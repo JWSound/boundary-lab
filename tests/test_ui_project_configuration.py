@@ -84,7 +84,11 @@ def test_presentation_updates_synthesis_and_sampling_confirmation_is_atomic(main
     monkeypatch.setattr(ProjectConfigurationDialog, "exec", presentation)
     window.open_project_configuration()
     confirm.assert_not_called()
-    dataset.set_channel_synthesis.assert_called_once_with(window.channel_configs(), flat_target_reference_angle_deg=30)
+    dataset.set_channel_synthesis.assert_called_once_with(
+        window.channel_configs(),
+        flat_target_enabled=initial.normalized_channel_correction,
+        flat_target_reference_angle_deg=30,
+    )
     window._refresh_channel_responses.assert_called_once()
     assert window.project.project_preferences == replace(initial, horizontal_normalization_angle=30)
 
@@ -112,7 +116,8 @@ def test_application_preferences_do_not_dirty_project(main_window, monkeypatch):
 
     def edit(dialog):
         dialog.field_cache_size_spin.setValue(768)
-        return QDialog.Accepted
+        dialog.accept()
+        return dialog.result()
 
     monkeypatch.setattr(PreferencesDialog, "exec", edit)
     window.open_preferences()

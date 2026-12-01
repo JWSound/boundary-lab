@@ -16,7 +16,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from blab.ath_setup import ATH_PATH_KEY, TEST_CONFIG, WINE_PATH_KEY, discover_wine, validate_paths, wine_prefix
+from blab.ath_setup import (
+    ATH_PATH_KEY,
+    TEST_CONFIG,
+    WINE_PATH_KEY,
+    ath_batch_diagnostics,
+    discover_wine,
+    validate_paths,
+    wine_prefix,
+)
 from blab.ui.file_dialogs import FileDialogService
 
 
@@ -185,7 +193,12 @@ class AthSetupDialog(QDialog):
                 else "Test timed out. Check Wine and Rosetta, then try again."
             )
         elif code != 0 or exit_status != QProcess.NormalExit:
-            self._done("Test failed:\n" + self._errors.decode(errors="replace")[-4000:])
+            detail = self._errors.decode(errors="replace")[-4000:]
+
+            if self._stage == "geometry":
+                detail = ath_batch_diagnostics(detail)
+
+            self._done("Test failed:\n" + detail)
         elif self._stage == "version":
             self._version = self._output.decode(errors="replace").strip()
             self._start("geometry", [str(self._ath_path), str(self._config), "-b"])

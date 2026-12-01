@@ -5,17 +5,32 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
+from math import log10
 
 from blab.config import RadiatorConfig
-from blab.generators.base import GeneratedGeometry, GenerationCompleted, generated_mesh_id
+from blab.generators.base import GeneratedGeometry, GenerationCompleted, GeneratorDocument, generated_mesh_id
 from blab.generators.configuration import _check_references, apply_configuration_patch, project_revision
 from blab.generators.resources import generated_mesh_entries, generated_mesh_name
-from blab.mesh_data import read_resource_mesh
-from blab.mesh_inventory import InventoryEntry, inspect_system_meshes
+from blab.mesh_data import read_resource_mesh, surface_names
+from blab.mesh_inventory import AvailableSystemMesh, InventoryEntry, inspect_system_meshes
 from blab.physical_compiler import PhysicalSystemCompiler
 from blab.physical_model import MeshPurpose, MeshResource, PhysicalSystem, infer_physical_solve_kind
-from blab.project.migration import seed_exterior_system
+from blab.project.migration import AUTO_SEEDED_EXTERIOR_KEY, seed_exterior_system
 from blab.project.model import ProjectDocument, generator_mesh_name, replace_generator_document
+
+
+def generation_document(project: ProjectDocument, completed: GenerationCompleted) -> GeneratorDocument:
+    """Verify that the generated response still belongs to the current design."""
+    request = completed.request
+
+    if request.project_revision is not None and request.project_revision != project_revision(project):
+        raise ValueError("Generation discarded because project inputs changed.")
+
+    document = next((item for item in project.generator_documents if item.id == request.document_id), None)
+
+    if document is None or document.provider_id != request.provider_id or document.source != request.source:
+        raise ValueError("Generation discarded because the design changed or was removed.")
+    return document
 
 
 def stage_generation(
@@ -31,14 +46,12 @@ def stage_generation(
     Solver completeness is checked by normal solve preparation; this boundary
     checks assignments, ownership and surviving mesh-group references.
     """
-    request, geometry = completed.request, completed.result
-    if request.project_revision is not None and request.project_revision != project_revision(project):
-        raise ValueError("Generation discarded because project inputs changed.")
-    document = next((item for item in project.generator_documents if item.id == request.document_id), None)
-    if document is None or document.provider_id != request.provider_id or document.source != request.source:
-        raise ValueError("Generation discarded because the design changed or was removed.")
+    document = generation_document(project, completed)
+    geometry = completed.result
+
     if geometry.meshes:
         return _stage_assembly(project, generated, completed, document, imported_radiators)
+
     if document.artifact is not None and document.artifact.meshes:
         raise ValueError("An assembly design cannot be replaced by a legacy single-mesh response.")
     candidate = deepcopy(project)
@@ -48,10 +61,18 @@ def stage_generation(
         artifact=geometry.to_reference(),
     )
     all_geometry = dict(generated) | {document.id: geometry}
-    if candidate.physical_system is None:
+    system = candidate.physical_system
+
+    if completed.legacy_response and system is not None and not system.metadata.get(AUTO_SEEDED_EXTERIOR_KEY):
+        # Manually assigned systems own their mesh resources. A new legacy design
+        # may be generated before the user assigns it to such a system.
+        return candidate
+
+    if system is None or (completed.legacy_response and system.metadata.get(AUTO_SEEDED_EXTERIOR_KEY)):
         entries, radiators = [], list(imported_radiators)
         for item in candidate.generator_documents:
             result = all_geometry.get(item.id)
+
             if result is None or not item.mesh_enabled:
                 continue
             name = generator_mesh_name(item)
@@ -77,12 +98,27 @@ def stage_generation(
             )
             for item in candidate.imported_meshes
         )
-        candidate.physical_system, candidate.component_channel_by_id = seed_exterior_system(
-            inspect_system_meshes(tuple(entries)),
-            tuple(radiators),
-        )
+        available = inspect_system_meshes(tuple(entries))
+
+        if completed.legacy_response and not any(not mesh.has_tetrahedra for mesh in available):
+            return candidate
+
+        if system is not None:
+            # Regenerating one design must keep drive assignments already saved
+            # on the other resources of this automatically seeded exterior.
+            previous_meshes = {mesh.name for mesh in system.meshes} - {generator_mesh_name(document)}
+            restored = _seeded_radiators(candidate, available, previous_meshes)
+            radiators = [radiator for radiator in radiators if radiator.mesh not in previous_meshes]
+            radiators.extend(restored)
+
+        candidate.physical_system, candidate.component_channel_by_id = seed_exterior_system(available, tuple(radiators))
+
+    if completed.legacy_response:
+        return candidate
+
     name = generator_mesh_name(document)
     mesh_ids = {item.id for item in candidate.physical_system.meshes if item.name == name}
+
     if not mesh_ids:
         raise ValueError("Generated mesh is not assigned to the physical system; configure its mesh resource first.")
     candidate.physical_system = replace(
@@ -115,6 +151,7 @@ def stage_generation(
     for group in refs:
         if group.mesh_id not in mesh_ids:
             continue
+
         if not any(
             dimension == group.dimension
             and (group.name is None or group.name == group_name)
@@ -123,6 +160,45 @@ def stage_generation(
         ):
             raise ValueError(f"Generated mesh no longer contains assigned physical group {group.name or group.tag!r}.")
     return candidate
+
+
+def _seeded_radiators(
+    project: ProjectDocument,
+    available: tuple[AvailableSystemMesh, ...],
+    mesh_names: set[str],
+) -> list[RadiatorConfig]:
+    """Recover drives for untouched meshes before rebuilding an automatic exterior."""
+    system = project.physical_system
+    resources = {mesh.id: mesh.name for mesh in system.meshes if mesh.name in mesh_names}
+    boundaries = {boundary.id: boundary for boundary in system.boundaries if boundary.group.mesh_id in resources}
+    tags_by_mesh = {mesh.name: surface_names(mesh) for mesh in available if mesh.name in mesh_names}
+    radiators = []
+    for component in system.components:
+        weights = component.parameters.get("boundary_motion_weights", {})
+        for boundary_id in component.boundary_ids:
+            boundary = boundaries.get(boundary_id)
+
+            if boundary is None:
+                continue
+
+            group = boundary.group
+            mesh_name = resources[group.mesh_id]
+            tag = tags_by_mesh.get(mesh_name, {}).get(group.name)
+            weight = weights.get(boundary_id, 1.0)
+
+            if tag is not None and weight > 0:
+                radiators.append(
+                    RadiatorConfig(
+                        name=f"{mesh_name}:{group.name}",
+                        mesh=mesh_name,
+                        tag=tag,
+                        channel=project.component_channel_by_id.get(component.id, "main"),
+                        velocity_offset_db=20.0 * log10(weight),
+                        drive_group=component.id if len(component.boundary_ids) > 1 else None,
+                        drive_group_name=component.name,
+                    )
+                )
+    return radiators
 
 
 def _stage_assembly(project, generated, completed, document, imported_radiators):

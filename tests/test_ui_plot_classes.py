@@ -345,7 +345,6 @@ def test_isobar_canvas_has_click_drag_crosshair_readout() -> None:
     assert "self.copy_from_bbox(self.figure.bbox)" in interaction_block
     assert "self.restore_region(self._crosshair_background)" in interaction_block
     assert "artist.axes.draw_artist(artist)" in interaction_block
-    assert "self.blit(self.figure.bbox)" in interaction_block
     assert "artist.set_animated(True)" in isobar_block
     assert "_grid_bracket(log_freqs, log_freq)" in isobar_block
 

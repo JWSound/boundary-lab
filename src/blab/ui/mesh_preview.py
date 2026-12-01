@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from blab.mesh_cache import read_mesh
 from blab.mesh_data import read_resource_mesh
 from blab.preview_hierarchy import PreviewHierarchy, build_preview_hierarchy
 from blab.preview_motion import PreviewMotion, motion_arrow_anchor, motion_arrow_geometry
+from blab.ui.mesh_trackpad import MeshTrackpadNavigation
 from blab.ui.observation_plane_viewport import ObservationPlaneViewport
 from blab.ui.theme import themed_content_background
 
@@ -189,6 +191,13 @@ class MeshPreview(QWidget):
 
         self.viewer = QtInteractor(scene)
         scene_layout.addWidget(self.viewer, 0, 0)
+
+        if sys.platform == "darwin":
+            self._trackpad_navigation = MeshTrackpadNavigation(
+                self.viewer,
+                has_mesh=lambda: bool(self._actor_surface_labels),
+                mesh_center=self._visible_mesh_center,
+            )
 
         self.body_tree_overlay = _ViewportTreeOverlay(scene)
         self.body_tree_overlay.setObjectName("mesh_body_tree_overlay")
@@ -942,6 +951,19 @@ class MeshPreview(QWidget):
 
     def _set_dimensions(self, points: np.ndarray, *, mirrored: bool = False) -> None:
         self.dimensions_label.setText(_dimensions_label(points, mirrored=mirrored))
+
+    def _visible_mesh_center(self) -> np.ndarray | None:
+        bounds = [
+            record.actor.GetBounds()
+            for record in self._actor_records
+            if not record.diagnostic and not record.motion_arrow and record.actor.GetVisibility()
+        ]
+
+        if not bounds:
+            return None
+
+        extents = np.asarray(bounds).reshape(-1, 3, 2)
+        return (extents[:, :, 0].min(axis=0) + extents[:, :, 1].max(axis=0)) / 2
 
     def _camera_position(self):
         if self.viewer is None:

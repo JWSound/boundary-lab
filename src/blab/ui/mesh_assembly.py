@@ -93,7 +93,15 @@ class MeshAssemblyService:
         mesh = read_mesh(Path(path))
         return any(block.type in {"tetra", "tetra4"} and len(block.data) for block in mesh.cells)
 
-    def repair_near_coincident_meshes(self, system, imported_meshes, issues, *, symmetry):
+    def repair_near_coincident_meshes(
+        self,
+        system,
+        imported_meshes,
+        issues,
+        *,
+        symmetry,
+        reuse_imported_cache: bool = True,
+    ):
         """Refresh the normal cleanup cache; never overwrite an imported source.
 
         Generated resources are repaired in memory for this solve. Regeneration
@@ -109,12 +117,18 @@ class MeshAssemblyService:
             resource = by_id[issue.mesh_id]
             cleaned = repair_near_coincident_vertices(resource, issue, symmetry=symmetry)
             state = imported.get(resource.name)
+
             if state is None or resource.mesh_data is not None:
                 replacements[resource.id] = replace(resource, mesh_data=MeshData.from_meshio(cleaned))
                 continue
-            target = Path(state.cleaned_file) if state.cleaned_file else self.cleaned_imported_mesh_path(state)
+            target = self.cleaned_imported_mesh_path(state)
+
+            if reuse_imported_cache and state.cleaned_file:
+                target = Path(state.cleaned_file)
+
             if target.resolve() in source_paths:
                 target = self.cleaned_imported_mesh_path(state)
+
             if target.resolve() in source_paths:
                 raise ValueError(f"Cleanup cache for '{resource.name}' conflicts with an imported source file.")
             staged.append((resource, state, target, cleaned))

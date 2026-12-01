@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QByteArray, QTimer, Slot
 from PySide6.QtGui import QAction, QIcon, QPalette
@@ -48,6 +49,9 @@ from blab.ui.settings import (
     save_project_defaults,
 )
 from blab.ui.theme import apply_application_theme
+
+if TYPE_CHECKING:
+    from blab.mcp.settings import McpSettings
 
 
 class PreferencesMixin:
@@ -215,24 +219,19 @@ class PreferencesMixin:
             project = dialog.configuration()
             effective = gui_preferences_with_project_preferences(self.preferences, project)
             invalidate = preferences_require_solve_invalidation(self.preferences, effective)
+
             if invalidate and not self._confirm_clear_solved_data():
                 return
+
             if project != current:
                 self.preferences = effective
                 self.project.project_preferences = project
+
                 if invalidate:
                     self.solve_results_invalidated.emit("project_configuration_changed")
                 else:
-                    if self.live_dataset is not None:
-                        self.live_dataset.set_channel_synthesis(
-                            self.channel_configs(),
-                            flat_target_reference_angle_deg=project.horizontal_normalization_angle,
-                        )
-                    if self.balloon_window is not None and self.balloon_window.isVisible():
-                        self.balloon_window.set_presentation(
-                            project.spl_min_db, project.spl_max_db, project.polar_smoothing
-                        )
-                    self._refresh_channel_responses()
+                    self.refresh_project_presentation()
+
             if dialog.use_as_defaults.isChecked():
                 self.new_project_defaults = project
                 save_project_defaults(self.settings, project)
@@ -240,14 +239,40 @@ class PreferencesMixin:
         finally:
             dialog.deleteLater()
 
+    def refresh_project_presentation(self) -> None:
+        """Apply the current presentation and drive settings to existing results."""
+        preferences = self.preferences
+
+        if self.live_dataset is not None:
+            self.live_dataset.set_channel_synthesis(
+                self.channel_configs(),
+                flat_target_enabled=preferences.normalized_channel_correction,
+                flat_target_reference_angle_deg=preferences.horizontal_normalization_angle,
+            )
+
+        if self.balloon_window is not None and self.balloon_window.isVisible():
+            self.balloon_window.set_presentation(
+                preferences.spl_min_db,
+                preferences.spl_max_db,
+                preferences.polar_smoothing,
+            )
+
+        self._refresh_channel_responses()
+
     @Slot()
     def open_preferences(self) -> None:
-        previous_preferences = self.preferences
-        dialog = PreferencesDialog(self.preferences, self)
-        if dialog.exec() != QDialog.Accepted:
+        dialog = PreferencesDialog(
+            self.preferences,
+            self,
+            mcp_runtime=self.mcp_runtime,
+            apply_changes=self._apply_preferences_changes,
+        )
+        try:
+            dialog.exec()
+        finally:
             dialog.deleteLater()
-            return
-        preferences = dialog.preferences()
+
+    def _apply_preferences_changes(self, preferences: GuiPreferences, mcp_settings: McpSettings | None) -> bool:
         symmetry_will_be_disabled = (
             self.backend_health.effective_symmetry(
                 self.symmetry,
@@ -256,13 +281,24 @@ class PreferencesMixin:
             != self.symmetry
         )
         requires_invalidation = symmetry_will_be_disabled or preferences_require_solve_invalidation(
-            previous_preferences, preferences
+            self.preferences, preferences
         )
-        if requires_invalidation and not self._confirm_clear_solved_data():
-            dialog.deleteLater()
-            return
 
-        dialog.deleteLater()
+        if requires_invalidation and not self._confirm_clear_solved_data():
+            return False
+
+        try:
+            if mcp_settings is not None:
+                self.mcp_runtime.apply(mcp_settings)
+        except (OSError, ValueError) as error:
+            self.show_error("Could not save MCP preferences", str(error))
+            return False
+
+        self.apply_application_preferences(preferences)
+        return True
+
+    def apply_application_preferences(self, preferences) -> None:
+        previous_preferences = self.preferences
         self.preferences = preferences
         self._apply_field_preferences()
         self._save_preferences()
@@ -273,7 +309,8 @@ class PreferencesMixin:
             self.solve_results_invalidated.emit("preferences_changed")
         elif preferences_require_visualization_refresh(previous_preferences, self.preferences):
             self.visualization_settings_changed.emit("preferences_changed")
-        self.status_label.setText("Preferences updated")
+        mcp_status = self.mcp_runtime.status()
+        self.status_label.setText(mcp_status if mcp_status.startswith("Could not start") else "Preferences updated")
         self.backend_health.check_selected_backend()
 
     def generator_plugins_busy(self) -> bool:

@@ -402,6 +402,9 @@ class InteractivePlotCanvas(FigureCanvas):
     def _on_comparison_button_press(self, event) -> None:
         if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT:
             return
+        self.begin_comparison()
+
+    def begin_comparison(self) -> None:
         if self._comparison_active or self._comparison_plot is None:
             return
         current_plot = self._current_plot_state()
@@ -476,8 +479,8 @@ class InteractivePlotCanvas(FigureCanvas):
             for artist in self._crosshair_artists():
                 if artist is not None and artist.get_visible():
                     artist.axes.draw_artist(artist)
-            self.blit(self.figure.bbox)
-            self.flush_events()
+            # Matplotlib can draw inside Qt's paintEvent. Queue the repaint to avoid re-entering it.
+            self.update()
             return True
         except Exception:
             self._crosshair_background = None

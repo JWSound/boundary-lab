@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -71,6 +71,26 @@ def generator_info(provider_id: str) -> GeneratorBackendInfo:
         GeneratorCapabilities(source_formats=("structured",), editor_kind="custom"),
         factory=lambda **kwargs: catalog.factory(normalized_id, "backend")(**kwargs),
         source_schema_version=manifest.source_schema_version,
+    )
+
+
+def create_generator_document(name: str, provider_id: str, source: dict | None = None) -> GeneratorDocument:
+    """Initialize a design from the provider's manifest without loading its code."""
+    from blab.project.model import new_generator_document
+
+    provider_id = normalize_generator_id(provider_id)
+    if provider_id == "ath":
+        return new_generator_document(name, source=source)
+
+    manifest = provider_catalog().package(provider_id).manifest
+    return replace(
+        new_generator_document(
+            name,
+            provider_id=provider_id,
+            provider_schema_version=manifest.source_schema_version,
+            source=manifest.default_source if source is None else source,
+        ),
+        mesh_scale_factor=manifest.mesh_scale_factor,
     )
 
 

@@ -12,8 +12,11 @@ dependencies = [
   "beat-engine @ https://github.com/JWSound/BEAT_Engine/releases/download/v0.10.0/beat_engine-0.10.0-py3-none-any.whl#sha256=4d0ee9276b9aa37eb01273cb3f7288f13f78814cf3ef494900fa8cf841b59d94",
   "gmsh",
   "matplotlib",
+  "mcp>=1.30,<2",
   "meshio",
   "numpy",
+  "platformdirs>=4",
+  "pydantic>=2,<3",
   "scipy",
 ]
 

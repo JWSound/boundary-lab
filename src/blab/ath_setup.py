@@ -1,4 +1,4 @@
-"""Qt-free validation and discovery for user-installed Ath/Wine on macOS."""
+"""Qt-free validation and diagnostics for external Ath/Wine tools."""
 
 from __future__ import annotations
 
@@ -37,16 +37,32 @@ def wine_prefix() -> Path:
     return Path.home() / "Library/Application Support/Boundary Lab/ath-wine"
 
 
-# Small geometry-only probe: the same batch interface used for normal generation.
+def ath_batch_diagnostics(stderr: str) -> str:
+    detail = stderr.strip()
+
+    if "ath.cfg: no such file or directory" in detail.lower():
+        return f"{detail}\nSelect an Ath build that supports Boundary Lab batch mode (-b)."
+
+    return detail
+
+
+# The batch build requires a guiding curve to generate this OS-SE profile.
 TEST_CONFIG = """Throat.Profile = 1
 Throat.Diameter = 25.4
 Throat.Angle = 0
 Length = 50
-Coverage.Angle = 45
 Term.s = 0.5
 Term.q = 0.99
 Term.n = 4
 OS.k = 1
+
+GCurve.Type = 2
+GCurve.Width = 30
+GCurve.Dist = 0.5
+GCurve.SF = 1,1.2,4,1.5,14,2.5
+GCurve.Rot = 0
+GCurve.AspectRatio = 1
+
 Mesh.AngularSegments = 16
 Mesh.LengthSegments = 4
 Mesh.Quadrants = 1

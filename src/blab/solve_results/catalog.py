@@ -108,6 +108,24 @@ def catalog_report(run, metric, frequencies, *, uncorrected=False, spherical=Fal
     frequencies = sorted(set(frequencies))
     if metric.startswith("interface-"):
         return _interface_report(run, frequencies, metric, uncorrected)
+    dataset, prefs, circuit = catalog_dataset(
+        run,
+        metric,
+        frequencies,
+        uncorrected=uncorrected,
+        spherical=spherical,
+    )
+    if metric == "electrical-impedance":
+        f, names, magnitude, phase = circuit.as_impedance_arrays()
+        return _traces(f, names, magnitude=("ohm", magnitude), phase_deg=("deg", phase))
+    if metric == "real-input-power":
+        f, names, power = circuit.as_power_arrays(dataset)
+        return _traces(f, names, real_power=("W", power))
+    return _acoustic_report(dataset, prefs, metric, spherical)
+
+
+def catalog_dataset(run, metric, frequencies, *, uncorrected=False, spherical=False):
+    """Reconstruct the display and export datasets from saved excitation bases."""
     ports = run.system["excitation_ports"]
     if set(run.manifest["excitation_port_ids"]) != set(run.channel_by_port):
         raise ValueError("Desktop plot synthesis requires the complete saved excitation basis.")
@@ -168,13 +186,7 @@ def catalog_report(run, metric, frequencies, *, uncorrected=False, spherical=Fal
                 sphere_pressure=sphere,
             )
         )
-    if metric == "electrical-impedance":
-        f, names, magnitude, phase = circuit.as_impedance_arrays()
-        return _traces(f, names, magnitude=("ohm", magnitude), phase_deg=("deg", phase))
-    if metric == "real-input-power":
-        f, names, power = circuit.as_power_arrays(dataset)
-        return _traces(f, names, real_power=("W", power))
-    return _acoustic_report(dataset, prefs, metric, spherical)
+    return dataset, prefs, circuit
 
 
 def _acoustic_report(dataset, prefs, metric, spherical):

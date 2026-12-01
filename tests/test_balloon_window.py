@@ -15,7 +15,8 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QDockWidget  # noqa: E402
 
-from blab.ui.balloon import WAVEFRONT_LEVEL_DB, _contour_levels  # noqa: E402
+from blab.balloon_analysis import WAVEFRONT_LEVEL_DB  # noqa: E402
+from blab.ui.balloon import _contour_levels  # noqa: E402
 from conftest import balloon_raw_bundle  # noqa: E402
 
 DOCK_IDS = {"balloon_3d", "radar_slicer", "forward_beam_shape", "isobar_angle_slice"}

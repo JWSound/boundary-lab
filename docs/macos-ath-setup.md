@@ -46,8 +46,10 @@ usual run directories. Boundary Lab never installs Wine or modifies its bundle.
 The explicit Wine path works when launching from Finder without shell PATH setup.
 
 If startup fails, check that Wine itself runs and that required Rosetta support
-is installed. If Ath produces no geometry, check its version and support for the
-`-b` batch interface. Diagnostic text is shown in the setup dialog. A failed
+is installed. Ath's June 2025 release looks for `ath.cfg` and does not emit the
+Gmsh geometry Boundary Lab needs on standard output. Use an Ath build with
+Boundary Lab batch support (`-b`). When running from a source checkout, select
+`ath/ath202608.exe`. Diagnostic text is shown in the setup dialog. A failed
 setup does not prevent imported meshes or existing generated meshes from being
 used. The normal generation action reports **Ath setup required** when external
 paths are absent or invalid.

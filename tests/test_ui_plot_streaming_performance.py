@@ -196,6 +196,29 @@ def _mouse_event(axes, button, *, xdata=1000.0, ydata=0.0, dblclick=False):
     )
 
 
+def test_isobar_crosshair_queues_repaint_without_processing_events(monkeypatch):
+    canvas = IsobarCanvas("Horizontal")
+    try:
+        canvas.update_plot(np.array([100, 1000, 10000]), np.array([-90, 0, 90]), np.zeros((3, 3)), -30, 0)
+        canvas.draw()
+        update = Mock()
+        repaint = Mock()
+        flush_events = Mock()
+        monkeypatch.setattr(canvas, "update", update)
+        monkeypatch.setattr(canvas, "repaint", repaint)
+        monkeypatch.setattr(canvas, "flush_events", flush_events)
+
+        canvas._set_crosshair_position(1000.0, 0.0)
+        update.assert_called_once_with()
+
+        canvas.draw()
+        repaint.assert_not_called()
+        flush_events.assert_not_called()
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+
+
 def _spinorama_curves(offset: float = 0.0) -> SpinoramaCurves:
     freqs = np.asarray([100.0, 1000.0, 10000.0], dtype=np.float32)
     return SpinoramaCurves(

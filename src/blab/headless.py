@@ -75,6 +75,7 @@ class HeadlessProject:
     preferences: ProjectPreferencesState
     symmetry: str
     component_channel_by_id: dict[str, str]
+    read_snapshot_from_disk: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,20 @@ def load_headless_project(path: str | Path) -> HeadlessProject:
     """Load, migrate, and resolve a project without importing Qt."""
 
     project_path = Path(path).resolve()
-    payload = read_project_file(project_path)
+    return headless_project_from_payload(
+        project_path,
+        read_project_file(project_path),
+        read_snapshot_from_disk=True,
+    )
+
+
+def headless_project_from_payload(
+    project_path: Path,
+    payload: dict[str, Any],
+    *,
+    read_snapshot_from_disk: bool = False,
+) -> HeadlessProject:
+    """Resolve an already loaded project, including its current in-memory edits."""
     raw_system = payload.get("physical_system")
     if not isinstance(raw_system, dict):
         raise ValueError("Headless solving requires a project with a physical_system object.")
@@ -179,6 +193,7 @@ def load_headless_project(path: str | Path) -> HeadlessProject:
         preferences=preferences,
         symmetry=symmetry,
         component_channel_by_id={str(key): str(value) for key, value in component_channels.items()},
+        read_snapshot_from_disk=read_snapshot_from_disk,
     )
 
 
@@ -232,6 +247,10 @@ def load_headless_solve_spec(path: str | Path | None) -> HeadlessSolveSpec:
         return HeadlessSolveSpec(raw={"schema_version": HEADLESS_REQUEST_VERSION})
     request_path = Path(path)
     raw = json.loads(request_path.read_text(encoding="utf-8"))
+    return headless_solve_spec_from_payload(raw)
+
+
+def headless_solve_spec_from_payload(raw: dict[str, Any]) -> HeadlessSolveSpec:
     if not isinstance(raw, dict):
         raise ValueError("Headless solve request must contain a JSON object.")
     version = int(raw.get("schema_version", 0))
@@ -416,7 +435,26 @@ class HeadlessResultWriter:
         self.frequency_dir = self.output_dir / "frequencies"
         self.frequency_dir.mkdir()
         snapshot = self.output_dir / "project.snapshot.blab.json"
-        if project.path.suffix.lower() == ".blab":
+        artifact_system = prepared.request.compiled_system
+        if not project.read_snapshot_from_disk:
+            from blab.project.io import write_project_file
+
+            # An opened .blab may reference files in a temporary extraction.
+            # Retain the exact solve meshes with the committed result artifact.
+            output_meshes = self.output_dir / "meshes"
+            copied = []
+            for index, mesh in enumerate(artifact_system.meshes):
+                if mesh.mesh_data is not None:
+                    copied.append(mesh)
+                    continue
+                source = Path(mesh.file)
+                target = output_meshes / str(index) / source.name
+                target.parent.mkdir(parents=True)
+                shutil.copyfile(source, target)
+                copied.append(replace(mesh, file=str(target)))
+            artifact_system = replace(artifact_system, meshes=tuple(copied))
+            write_project_file(snapshot, project.payload)
+        elif project.path.suffix.lower() == ".blab":
             from blab.project.io import write_project_file
             from blab.project.package import read_package
 
@@ -427,7 +465,7 @@ class HeadlessResultWriter:
         _write_json(self.output_dir / "request.json", public_request)
         _write_json(
             self.output_dir / "compiled-system.json",
-            compiled_system_to_dict(prepared.request.compiled_system),
+            compiled_system_to_dict(artifact_system),
         )
         self._write_domains(prepared.result_domains)
         self.frequencies = np.asarray(prepared.request.frequencies_hz, dtype=float)
@@ -439,7 +477,7 @@ class HeadlessResultWriter:
             "status": "running",
             "started_at_utc": datetime.now(UTC).isoformat(),
             "project_file": "project.snapshot.blab.json",
-            "project_sha256": _sha256(project.path),
+            "project_sha256": _sha256(project.path if project.read_snapshot_from_disk else snapshot),
             "compiled_system_file": "compiled-system.json",
             "request_file": "request.json",
             "domains_file": "domains.npz",
@@ -451,7 +489,7 @@ class HeadlessResultWriter:
             "excitation_port_ids": list(prepared.request.excitation_port_ids),
             "solver_options": _json_safe(prepared.request.solver_options),
             "engine_runs": [],
-            "meshes": _mesh_manifest_entries(prepared.request.compiled_system),
+            "meshes": _mesh_manifest_entries(artifact_system),
             "completion_mask": self.completion.tolist(),
             "results": self.results,
         }
@@ -561,6 +599,7 @@ def run_headless_solve(
     julia_threads: str | int | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
     backend=None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     emit = event_callback or (lambda _event: None)
     writer = HeadlessResultWriter(
@@ -596,7 +635,13 @@ def run_headless_solve(
         )
         session = backend.create_system_session(request)
         progress.start_warm_up(session.warm_up_key())
-        for raw_result in session.solve_stream():
+        if stop_requested is not None and stop_requested():
+            raise KeyboardInterrupt
+
+        stream = (
+            session.solve_stream() if stop_requested is None else session.solve_stream(stop_requested=stop_requested)
+        )
+        for raw_result in stream:
             result = canonicalize_observation_result(prepared, raw_result)
             index = writer.write_result(result)
             solved_count += 1
@@ -610,6 +655,13 @@ def run_headless_solve(
                     **progress.frequency_fields(),
                 }
             )
+
+            # Preserve the completed frequency before honoring a cooperative stop.
+            if stop_requested is not None and stop_requested() and not all(writer.completion):
+                raise KeyboardInterrupt
+
+        if stop_requested is not None and stop_requested() and not all(writer.completion):
+            raise KeyboardInterrupt
     except KeyboardInterrupt:
         writer.manifest["remote_job_id"] = getattr(session, "job_id", None)
         writer.manifest["worker"] = getattr(session, "worker_provenance", None)

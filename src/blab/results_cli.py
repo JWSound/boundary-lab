@@ -8,67 +8,10 @@ from pathlib import Path
 
 import numpy as np
 
-from blab.observation_planes import ObservationPlane
-from blab.phasor import SOLVER_PHASOR_CONVENTION, convert_phasor
+from blab.phasor import SOLVER_PHASOR_CONVENTION
 from blab.solve_results.artifact import ResultRun
-from blab.solve_results.catalog import CATALOG_METRICS, catalog_report
-from blab.solve_results.derived import peak_excursion_mm, phase_deg, pressure_spl_db
-from blab.solve_results.model import DIAPHRAGM_VELOCITY_ID
-from blab.solve_results.plane_query import sample_plane
-from blab.solve_results.reports import maximum_spl, normalized_impedance
-
-
-def _values(array):
-    values = np.asarray(array)
-    if np.iscomplexobj(values):
-        return {"real": _values(values.real), "imag": _values(values.imag)}
-    if np.issubdtype(values.dtype, np.floating):
-        return np.where(np.isfinite(values), values, None).tolist()
-    return values.tolist()
-
-
-def _query(run, args, hz):
-    q, axes, values, meta = run.sample(
-        hz,
-        args.quantity,
-        excitation=args.excitation,
-        response=args.response,
-        uncorrected=args.uncorrected,
-    )
-    axes = list(axes)
-    for axis_name, raw_index in args.index:
-        if axis_name not in axes:
-            raise ValueError(f"Unknown or already selected axis {axis_name!r}.")
-        axis = axes.index(axis_name)
-        index = int(raw_index)
-        if not 0 <= index < values.shape[axis]:
-            raise ValueError(f"Index {index} outside axis {axis_name!r}.")
-        values = np.take(values, index, axis=axis)
-        axes.pop(axis)
-    unit = q["unit"]
-    if args.view == "spl":
-        if unit != "Pa":
-            raise ValueError("SPL requires pressure in Pa.")
-        values, unit = pressure_spl_db(values), "dB re 20 uPa"
-    elif args.view == "peak-excursion":
-        if q["quantity"] != "diaphragm_velocity" or unit != "m/s":
-            raise ValueError("Peak excursion requires RMS diaphragm velocity.")
-        values, unit = peak_excursion_mm(values, meta["freq_hz"]), "mm"
-    elif args.view == "phase":
-        if args.response is None:
-            values = convert_phasor(values, run.manifest["phasor_convention"])
-        values, unit = phase_deg(values), "deg"
-    elif args.view == "magnitude":
-        values = np.abs(values)
-    return {
-        "frequency_hz": meta["freq_hz"],
-        "excitation_port_ids": meta["excitation_port_ids"],
-        "axes": axes,
-        "target_id": q["target_id"],
-        "metadata": q["metadata"],
-        "unit": unit,
-        "values": _values(values),
-    }
+from blab.solve_results.catalog import CATALOG_METRICS
+from blab.solve_results.queries import json_values, plane_result, query_sample, report_result
 
 
 def _write_csv(payload):
@@ -96,106 +39,6 @@ def _write_csv(payload):
                     imag[index] if imag is not None else None,
                 ]
             )
-
-
-def _plane_result(run, args):
-    if args.plane_file:
-        raw = json.loads(args.plane_file.read_text(encoding="utf-8-sig"))
-    else:
-        raw = next((p for p in run.project.get("observation_planes", []) if p["id"] == args.plane_id), None)
-    definition = ObservationPlane.from_payload(raw)
-    if definition is None:
-        raise ValueError("Missing or invalid observation plane definition.")
-    response = None if args.excitation else args.response or definition.response_id
-    if args.uncorrected and not response:
-        raise ValueError("--uncorrected requires a synthesized response.")
-    if (
-        args.pressure_only
-        and definition.plane_type.value != "interior"
-        and definition.display.value in {"flow_arrows", "particle_velocity"}
-        and args.format == "svg"
-    ):
-        raise ValueError("Velocity and flow figures require exterior gradients. Omit --pressure-only.")
-    arrays = sample_plane(
-        run,
-        definition,
-        args.frequency,
-        args.excitation,
-        response,
-        args.uncorrected,
-        backend=args.backend,
-        julia=args.julia_executable,
-        pressure_only=args.pressure_only,
-    )
-    if args.format == "svg":
-        from blab.solve_results.figures import plane_figure, svg
-
-        return svg(plane_figure(definition, arrays, run.completed[args.frequency]["freq_hz"]))
-    return {
-        "run": str(run.root),
-        "status": run.manifest["status"],
-        "plane": definition.to_payload(),
-        "shape_yx": definition.sample_shape[::-1],
-        "frequency_hz": run.completed[args.frequency]["freq_hz"],
-        "response": response,
-        "excitation": args.excitation,
-        "uncorrected": args.uncorrected,
-        "phasor_convention": SOLVER_PHASOR_CONVENTION,
-        "exterior_backend": args.backend if definition.plane_type.value != "interior" else None,
-        "exterior_pressure_only": args.pressure_only,
-        "fields": {name: _values(values) for name, values in arrays.items()},
-    }
-
-
-def _report_result(run, args, frequencies):
-    payload = {"run": str(run.root), "status": run.manifest["status"], "samples": [], "metric": args.metric}
-    if args.spherical and args.metric != "spinorama":
-        raise ValueError("--spherical applies to the spinorama report.")
-    if args.metric == "electrical-impedance" and args.uncorrected:
-        raise ValueError("Electrical impedance is a raw voltage-basis quantity. Omit --uncorrected.")
-    if args.metric in CATALOG_METRICS:
-        if args.response:
-            raise ValueError("These desktop reports use saved channels and expose their named traces.")
-        data = catalog_report(run, args.metric, frequencies, uncorrected=args.uncorrected, spherical=args.spherical)
-        if args.format == "svg":
-            from blab.solve_results.figures import catalog_figure, svg
-
-            return svg(catalog_figure(args.metric, data))
-        for quantity in data["quantities"].values():
-            quantity["values"] = _values(quantity["values"])
-        return {
-            "run": str(run.root),
-            "status": run.manifest["status"],
-            "metric": args.metric,
-            "uncorrected": args.uncorrected,
-            "requested_frequencies_hz": frequencies,
-            **data,
-        }
-    if args.metric != "peak-excursion" and (args.response or args.uncorrected):
-        raise ValueError("Drive selection and correction apply to peak-excursion reports.")
-    for hz in frequencies:
-        if args.metric == "peak-excursion":
-            q, _, velocity, meta = run.sample(
-                hz, DIAPHRAGM_VELOCITY_ID, response=args.response or "system", uncorrected=args.uncorrected
-            )
-            ids = q["metadata"].get("component_ids") or run.domain_array(q["target_id"], "component_id").tolist()
-            values = peak_excursion_mm(velocity, meta["freq_hz"])
-            info = {
-                "component_ids": ids,
-                "unit": "mm",
-                "response": args.response or "system",
-                "uncorrected": args.uncorrected,
-            }
-        elif args.metric == "maximum-spl":
-            info, values = maximum_spl(run, hz)
-        else:
-            info, values = normalized_impedance(run, hz)
-        payload["samples"].append(info | {"frequency_hz": run.completed[hz]["freq_hz"], "values": _values(values)})
-    if args.format == "svg":
-        from blab.solve_results.figures import metric_figure, svg
-
-        return svg(metric_figure(args.metric, payload["samples"]))
-    return payload
 
 
 def main(argv=None, prog=None):
@@ -264,12 +107,25 @@ def main(argv=None, prog=None):
                     "values": run.metadata(args.diagnostics)["diagnostics"],
                 }
         elif args.command == "plane":
-            payload = _plane_result(run, args)
+            plane_payload = json.loads(args.plane_file.read_text(encoding="utf-8-sig")) if args.plane_file else None
+            payload = plane_result(
+                run,
+                args.frequency,
+                plane_id=args.plane_id,
+                plane=plane_payload,
+                excitation=args.excitation,
+                response=args.response,
+                uncorrected=args.uncorrected,
+                backend=args.backend,
+                julia_executable=args.julia_executable,
+                pressure_only=args.pressure_only,
+                output_format=args.format,
+            )
         elif args.command == "domain":
             payload = {
                 "domain": args.domain_id,
                 "field": args.field,
-                "values": _values(run.domain_array(args.domain_id, args.field, args.group)),
+                "values": json_values(run.domain_array(args.domain_id, args.field, args.group)),
             }
         else:
             frequencies = args.frequency or list(run.completed)
@@ -288,12 +144,32 @@ def main(argv=None, prog=None):
                     uncorrected=args.uncorrected,
                     phasor_convention=SOLVER_PHASOR_CONVENTION if args.response else run.manifest["phasor_convention"],
                 )
-                payload["samples"] = [_query(run, args, hz) for hz in frequencies]
+                payload["samples"] = [
+                    query_sample(
+                        run,
+                        hz,
+                        args.quantity,
+                        indices=args.index,
+                        excitation=args.excitation,
+                        response=args.response,
+                        uncorrected=args.uncorrected,
+                        view=args.view,
+                    )
+                    for hz in frequencies
+                ]
                 if args.format == "csv":
                     _write_csv(payload)
                     return
             else:
-                payload = _report_result(run, args, frequencies)
+                payload = report_result(
+                    run,
+                    args.metric,
+                    frequencies,
+                    spherical=args.spherical,
+                    response=args.response,
+                    uncorrected=args.uncorrected,
+                    output_format=args.format,
+                )
         print(payload if isinstance(payload, str) else json.dumps(payload, allow_nan=False))
     except (ValueError, RuntimeError, OSError, KeyError, IndexError, TypeError) as exc:
         print(json.dumps({"error_type": type(exc).__name__, "message": str(exc)}), file=sys.stderr)

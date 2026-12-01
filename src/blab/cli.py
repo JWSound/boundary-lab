@@ -8,6 +8,7 @@ COMMAND_MODULES = {
     "clean": "blab.mesh_clean",
     "conform-interface": "blab.interface_conform",
     "gui": "blab.gui",
+    "mcp": "blab.mcp.server",
     "server": "blab.server",
     "solve": "blab.solver",
     "prepare": "blab.postprocess",

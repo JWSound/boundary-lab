@@ -32,15 +32,12 @@ class ExportsMixin:
 
     @Slot(str)
     def export_plot(self, plot_id: str) -> None:
-        dataset = self.prepared_live_dataset(
-            angle_samples=(FINAL_ISOBAR_ANGLE_SAMPLES if plot_id in {"horizontal_isobar", "vertical_isobar"} else None),
-            freq_samples=(FINAL_ISOBAR_FREQ_SAMPLES if plot_id in {"horizontal_isobar", "vertical_isobar"} else None),
-        )
-        if dataset is None or not self.plot_data_is_available(plot_id):
+        if not self.plot_data_is_available(plot_id):
             QMessageBox.warning(self, "No plot data", "Run a solve before exporting a plot.")
             return
 
         entry = next((item for item in self.plot_entries if item.plot_id == plot_id), None)
+
         if entry is None:
             return
 
@@ -50,18 +47,32 @@ class ExportsMixin:
             "PNG images (*.png);;All files (*)",
             entry.default_filename,
         )
+
         if output_path is None:
             return
 
-        if output_path.suffix == "":
-            output_path = output_path.with_suffix(".png")
         try:
-            entry.update(dataset)
-            figure = getattr(entry.widget, "figure")
-            output_path = export_plot_png(figure, output_path, dpi=VisualizerConfig.figure_dpi)
+            output_path = self.write_plot_image(plot_id, output_path)
             self.status_label.setText(f"Exported {entry.title} to {output_path}")
         except Exception as exc:
             QMessageBox.critical(self, "Export plot failed", str(exc))
+
+    def write_plot_image(self, plot_id: str, path: str | Path, *, overwrite: bool = True) -> Path:
+        if not self.plot_data_is_available(plot_id):
+            raise ValueError("Run a solve before exporting a plot.")
+
+        isobar = plot_id in {"horizontal_isobar", "vertical_isobar"}
+        dataset = self.prepared_live_dataset(
+            angle_samples=FINAL_ISOBAR_ANGLE_SAMPLES if isobar else None,
+            freq_samples=FINAL_ISOBAR_FREQ_SAMPLES if isobar else None,
+        )
+
+        if dataset is None:
+            raise ValueError("No prepared plot data is available.")
+
+        entry = next(item for item in self.plot_entries if item.plot_id == plot_id)
+        entry.update(dataset)
+        return export_plot_png(entry.widget.figure, path, dpi=VisualizerConfig.figure_dpi, overwrite=overwrite)
 
     @Slot(str)
     def export_plot_data(self, plot_id: str) -> None:
@@ -157,8 +168,15 @@ class ExportsMixin:
         except (KeyError, TypeError, ValueError):
             return False
 
-    def _write_plot_data(self, plot_id: str, output_target: str | Path) -> list[Path]:
+    def _write_plot_data(
+        self,
+        plot_id: str,
+        output_target: str | Path,
+        *,
+        overwrite: bool = True,
+    ) -> list[Path]:
         dataset = self.live_dataset
+
         if dataset is None:
             raise ValueError("No solved plot data is available.")
         dataset.set_channel_synthesis(
@@ -177,10 +195,12 @@ class ExportsMixin:
                     TraceQuantity(quantity.label, quantity.unit, np.asarray(quantity.values)[mask])
                     for quantity in quantities
                 ),
+                overwrite=overwrite,
                 **kwargs,
             )
 
         target = Path(output_target)
+
         if plot_id in {"horizontal_isobar", "vertical_isobar"}:
             plane = "H" if plot_id == "horizontal_isobar" else "V"
             basis = dataset.polar_channel_basis()
@@ -188,6 +208,7 @@ class ExportsMixin:
                 dataset,
                 target,
                 planes=(plane,),
+                overwrite=overwrite,
                 selected_channels=(
                     None if basis is None else frozenset(name for name in basis.names if selected(name))
                 ),
@@ -196,12 +217,19 @@ class ExportsMixin:
                     "V": self.preferences.vertical_normalization_angle,
                 },
             )
+
         if plot_id == "on_axis_frequency_response":
             if dataset.supports_channel_resynthesis:
                 return export_on_axis_text_files(
-                    dataset, target, include_sum=True, selected_trace=selected, force_directory=True
+                    dataset,
+                    target,
+                    include_sum=True,
+                    selected_trace=selected,
+                    force_directory=True,
+                    overwrite=overwrite,
                 )
             projection = self.prepared_live_dataset()
+
             if projection is None:
                 raise ValueError("No prepared on-axis data is available.")
             response = projection.response
@@ -226,6 +254,7 @@ class ExportsMixin:
         if plot_id == "interface_radiation":
             radiation = self._solve_session().interface_radiation
             data = None if radiation is None else radiation.as_pressure_arrays(self.live_dataset)
+
             if data is None:
                 raise ValueError("No interface radiation data is available; run a new coupled solve.")
             from blab.solve_results.derived import pressure_spl_db
@@ -247,8 +276,10 @@ class ExportsMixin:
                 )
             ]
         projection = self.prepared_live_dataset()
+
         if projection is None:
             raise ValueError("No prepared plot data is available.")
+
         if plot_id == "acoustic_impedance":
             data = projection.impedance
             return [
@@ -263,8 +294,10 @@ class ExportsMixin:
                     ),
                 )
             ]
+
         if plot_id in {"real_input_power", "interface_velocity"}:
             data = getattr(projection, plot_id)
+
             if data is not None:
                 title, quantity, unit = (
                     ("Real Input Power", "Real power", "W")
@@ -280,6 +313,7 @@ class ExportsMixin:
                         quantities=(TraceQuantity(quantity, unit, data.values),),
                     )
                 ]
+
         if plot_id == "electrical_impedance" and projection.electrical_impedance is not None:
             data = projection.electrical_impedance
             return [
@@ -294,6 +328,7 @@ class ExportsMixin:
                     ),
                 )
             ]
+
         if plot_id == "group_delay" and projection.group_delay is not None:
             data = projection.group_delay
             return [
@@ -305,6 +340,7 @@ class ExportsMixin:
                     quantities=(TraceQuantity("Group Delay", "ms", data.group_delay_ms),),
                 )
             ]
+
         if plot_id == "transducer_excursion" and projection.excursion is not None:
             data = projection.excursion
             return [
@@ -316,6 +352,7 @@ class ExportsMixin:
                     quantities=(TraceQuantity("Excursion", "mm", data.excursion_mm),),
                 )
             ]
+
         if plot_id == "max_spl" and projection.max_spl is not None:
             data = projection.max_spl
             return [
@@ -327,6 +364,7 @@ class ExportsMixin:
                     quantities=(TraceQuantity("SPL", "dB", data.spl_db),),
                 )
             ]
+
         if plot_id == "spinorama":
             curves = self._spinorama_curves_for_projection(projection)
             named_curves = (*curves.spl_curves(), *curves.di_curves())
