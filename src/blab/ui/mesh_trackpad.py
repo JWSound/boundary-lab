@@ -31,6 +31,18 @@ class MeshTrackpadNavigation(QObject):
         if event.type() == QEvent.Type.NativeGesture:
             return self._gesture(event)
 
+        if event.type() == QEvent.Type.MouseMove and not event.buttons():
+            interactor = self._viewer.iren
+
+            if interactor is not None and interactor.interactor is not None:
+                # VTK keeps dragging after a missed button release because its
+                # mouse-move handler does not receive Qt's current button state.
+                style = interactor.interactor.GetInteractorStyle()
+
+                if style is not None and style.GetState():
+                    style.StopState()
+                    style.ReleaseFocus()
+
         return False
 
     def _scroll(self, event: QWheelEvent) -> bool:

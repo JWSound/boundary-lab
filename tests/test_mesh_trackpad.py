@@ -1,10 +1,14 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
-from PySide6.QtCore import QCoreApplication, QPoint, QPointF, Qt
-from PySide6.QtGui import QGuiApplication, QNativeGestureEvent, QPointingDevice, QWheelEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QNativeGestureEvent, QPointingDevice, QWheelEvent
 from PySide6.QtWidgets import QWidget
+from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 from vtkmodules.vtkRenderingCore import vtkRenderer
 from vtkmodules.vtkRenderingOpenGL2 import vtkGenericOpenGLRenderWindow
+from vtkmodules.vtkRenderingUI import vtkGenericRenderWindowInteractor
 
 from blab.ui.mesh_trackpad import MeshTrackpadNavigation
 
@@ -14,10 +18,17 @@ def viewport(qapp):
     class Viewport(QWidget):
         def __init__(self) -> None:
             super().__init__()
+            self.setMouseTracking(True)
             self.renderer = vtkRenderer()
             self.framebuffer = vtkGenericOpenGLRenderWindow()
             self.framebuffer.SetSize(800, 600)
             self.framebuffer.AddRenderer(self.renderer)
+            interactor = vtkGenericRenderWindowInteractor()
+            interactor.SetRenderWindow(self.framebuffer)
+            interactor.SetInteractorStyle(vtkInteractorStyleTrackballCamera())
+            interactor.SetEnableRender(False)
+            interactor.Initialize()
+            self.iren = SimpleNamespace(interactor=interactor)
             self.camera = self.renderer.GetActiveCamera()
             self.camera.SetPosition(0, 0, 10)
             self.camera.SetFocalPoint(0, 0, 0)
@@ -32,6 +43,11 @@ def viewport(qapp):
 
         def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
             self.wheel_count += 1
+
+        def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+            point = event.position().toPoint()
+            self.iren.interactor.SetEventPosition(point.x(), point.y())
+            self.iren.interactor.MouseMoveEvent()
 
         def render(self) -> None:
             self.render_count += 1
@@ -147,3 +163,24 @@ def test_mouse_inputs_and_empty_view_preserve_camera(viewport, monkeypatch):
     assert viewport.render_count == 0
     assert viewport.camera.GetViewUp() == (0, 1, 0)
     assert viewport.camera.GetPosition() == (0, 0, 10)
+
+
+def test_pointer_motion_ends_vtk_drag_after_missed_release(viewport):
+    interactor = viewport.iren.interactor
+    interactor.SetEventPosition(150, 160)
+    interactor.RightButtonPressEvent()
+
+    def move(y, buttons):
+        point = QPointF(150, y)
+        event = QMouseEvent(
+            QEvent.Type.MouseMove, point, point, Qt.MouseButton.NoButton, buttons, Qt.KeyboardModifier.NoModifier
+        )
+        QCoreApplication.sendEvent(viewport, event)
+
+    move(240, Qt.MouseButton.RightButton)
+    distance_after_drag = viewport.camera.GetDistance()
+    assert distance_after_drag != pytest.approx(10)
+
+    move(320, Qt.MouseButton.NoButton)
+    assert viewport.camera.GetDistance() == pytest.approx(distance_after_drag)
+    assert interactor.GetEventPosition() == (150, 320)

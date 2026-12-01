@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QWidget
 
 from blab.ui import mesh_preview as mesh_preview_module
@@ -160,6 +160,8 @@ def test_mesh_preview_constructs_overlay_above_viewer_with_project_collapsed(qap
     assert preview.body_tree_overlay.isWindow()
     assert preview.body_tree_overlay.height() < preview.body_tree_overlay.width()
     preview.close()
+    preview.deleteLater()
+    qapp.sendPostedEvents(preview, QEvent.Type.DeferredDelete)
 
 
 def test_preview_axis_length_scales_with_mesh_bounds() -> None:
