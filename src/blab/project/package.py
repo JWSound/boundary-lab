@@ -25,7 +25,7 @@ def _asset_fields(project):
                 yield mesh, ("mesh_path",)
 
 
-def write_package(path, payload, include_results=True, session=None):
+def write_package(path, payload, include_results=True, session=None, *, overwrite=True):
     project = copy.deepcopy(payload)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,12 @@ def write_package(path, payload, include_results=True, session=None):
                 from blab.project.result_io import write_session
 
                 write_session(archive, session, pack)
-        os.replace(temporary, path)
+
+        if overwrite:
+            os.replace(temporary, path)
+        else:
+            # Publishing without replacement must remain atomic across concurrent saves.
+            os.link(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return path

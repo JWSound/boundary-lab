@@ -6,8 +6,10 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from inspect import signature
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
+from blab.mcp.jobs import solve_error
 from blab.observation_planes import ObservationPlane, observation_planes_from_payload
 from blab.project.editing import ProjectEditRejected, edit_invalidates_results, edit_payload, revision
 from blab.project.io import normalize_project_path
@@ -16,12 +18,16 @@ from blab.project.model import ProjectPreferencesState
 
 def project_inspect(window):
     state = deepcopy(window.project_workflow.project_payload())
+    result = window.solve_session.solved_system
     return {
         "session_id": "desktop",
         "revision": revision({"epoch": window.project_session.epoch, "project": state}),
         "path": str(window.project_path) if window.project_path else None,
         "modified": window._has_unsaved_project_changes(),
         "has_results": window.solve_session.has_solved_data(),
+        "result_complete": result is not None and result.complete,
+        "busy": window.generator_plugins_busy(),
+        "has_solve_inputs": window.solve_workflow.provider_solve_system() is not None,
         "project": state,
     }
 
@@ -30,10 +36,10 @@ def _current(window, expected_revision, *, idle=True):
     state = project_inspect(window)
 
     if state["revision"] != expected_revision:
-        raise ProjectEditRejected("Project revision changed. Read the session before retrying.")
+        raise ProjectEditRejected("revision_conflict: Project revision changed. Read the session before retrying.")
 
-    if idle and window.generator_plugins_busy():
-        raise ProjectEditRejected("The desktop is preparing, generating, or solving.")
+    if idle and state["busy"]:
+        raise ProjectEditRejected("desktop_busy: The desktop is preparing, generating, or solving.")
     return state
 
 
@@ -121,27 +127,65 @@ def project_new(window, expected_revision: str, discard: bool = False):
     return project_inspect(window)
 
 
+def _job_status(window, job):
+    job = dict(job)
+    started = job.pop("_started_at")
+
+    if job["state"] not in {"running", "cancelling"}:
+        return job
+
+    controller = window.solve_controller
+    progress = controller.progress_snapshot()
+
+    if "elapsed_s" not in progress:
+        progress = job["progress"] | {"elapsed_s": monotonic() - started}
+    return job | {"progress": progress}
+
+
 def operation(window, command, expected_revision=None, job_id=None, mesh_warnings="reject"):
     """Start a desktop solve or control its job. Generation has the generator_start tool."""
     jobs = window.mcp_runtime.desktop_jobs
+
+    if command == "list":
+        return {"jobs": [_job_status(window, job) for job in reversed(jobs.values())]}
+
     if command in ("status", "stop"):
         if job_id not in jobs:
-            raise ValueError("Unknown desktop solve job.")
+            raise solve_error("unknown_job", "Unknown desktop solve job.")
 
         job = jobs[job_id]
         if command == "stop" and job["state"] == "running":
             job["state"] = "cancelling"
             window.solve_workflow.cancel_provider_solve(job_id)
-        if job["state"] in {"running", "cancelling"}:
-            return job | {"progress": window._diagnostic_context()["operations"]["solve"]}
-        return dict(job)
+        return _job_status(window, job)
 
     if command != "solve":
-        raise ValueError("Choose solve, status, or stop.")
+        raise ValueError("Choose solve, list, status, or stop.")
 
-    _current(window, expected_revision)
+    current = _current(window, expected_revision)
+
+    if not current["has_solve_inputs"]:
+        raise solve_error("solve_inputs_missing", "The desktop requires meshes and excitation ports before solving.")
+
     job_id = "desktop-" + uuid4().hex
-    jobs[job_id] = {"job_id": job_id, "kind": "solve", "state": "running"}
+    jobs[job_id] = {
+        "job_id": job_id,
+        "kind": "solve",
+        "state": "running",
+        "execution_mode": "desktop",
+        "session_id": "desktop",
+        "revision": current["revision"],
+        "project_path": current["path"],
+        "backend_id": window.preferences.solve_backend,
+        "_started_at": monotonic(),
+        "progress": {
+            "phase": "preparing",
+            "stage": "preparing",
+            "message": "Preparing solve",
+            "solved_count": 0,
+            "frequency_count": window.frequency_range().count,
+        },
+    }
     try:
         if mesh_warnings not in ("reject", "continue"):
             raise ValueError("Choose reject or continue for mesh warnings.")
@@ -150,7 +194,7 @@ def operation(window, command, expected_revision=None, job_id=None, mesh_warning
     except Exception:
         del jobs[job_id]
         raise
-    return jobs[job_id]
+    return _job_status(window, jobs[job_id])
 
 
 def inspect_desktop(window):

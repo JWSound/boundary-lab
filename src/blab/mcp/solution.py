@@ -71,6 +71,87 @@ def solution_quantity(solution, quantity, frequency_hz, domain_id, field):
     }
 
 
+def directivity_summary(dataset, frequencies_hz, angles_deg, channels):
+    from blab.channel_synthesis import complex_reference_pressure
+    from blab.phasor import SOLVER_PHASOR_CONVENTION
+    from blab.polar_channels import finite_pressure_spl
+
+    if dataset is None or not dataset.results or (basis := dataset.polar_channel_basis()) is None:
+        raise ValueError("Directivity requires saved polar observations with channel-basis pressure.")
+
+    selected = frozenset(basis.names if channels is None else channels)
+
+    if not selected or not selected.issubset(basis.names):
+        raise ValueError(f"Select one or more channels from {list(basis.names)}.")
+
+    requested = list(basis.freq_hz) if frequencies_hz is None else frequencies_hz
+    angles = basis.angle_deg
+
+    if not np.all(np.isfinite(requested)) or any(hz <= 0 for hz in requested):
+        raise ValueError("Requested frequencies must be positive and finite.")
+
+    if not np.all(np.isfinite(angles_deg)) or any(not -180 <= angle <= 180 for angle in angles_deg):
+        raise ValueError("Requested angles must be between −180 and 180 degrees.")
+
+    horizontal, vertical = basis.sum(selected)
+
+    if len(angles) < 2 or horizontal.shape[1] != len(angles) or vertical.shape[1] != len(angles):
+        raise ValueError("Directivity requires both horizontal and vertical polar observations.")
+
+    def plane(values):
+        axis = complex_reference_pressure(values, angles, 0)
+        on_axis_db = float(finite_pressure_spl(axis))
+        relative = finite_pressure_spl(values) - on_axis_db
+
+        def crossing(positive):
+            side = angles > 0 if positive else angles < 0
+            distances = np.abs(angles[side])
+            levels = relative[side]
+
+            if not positive:
+                distances, levels = distances[::-1], levels[::-1]
+
+            below = np.flatnonzero(levels <= -6)
+
+            if not below.size:
+                return None
+
+            i = below[0]
+            inside = (0.0, 0.0) if i == 0 else (distances[i - 1], levels[i - 1])
+            return float(np.interp(-6, (levels[i], inside[1]), (distances[i], inside[0])))
+
+        left, right = crossing(False), crossing(True)
+        pressures = np.array([complex_reference_pressure(values, angles, angle) for angle in angles_deg])
+        levels = finite_pressure_spl(pressures)
+        return {
+            "on_axis_db_spl": on_axis_db,
+            "beamwidth_deg": None if left is None or right is None else left + right,
+            "pressure_pa": json_values(pressures),
+            "spl_db": json_values(levels),
+            "relative_db": json_values(levels - on_axis_db),
+        }
+
+    samples = []
+    for hz in requested:
+        i = int(np.argmin(np.abs(basis.freq_hz - hz)))
+        samples.append(
+            {
+                "requested_hz": float(hz),
+                "frequency_hz": float(basis.freq_hz[i]),
+                "horizontal": plane(horizontal[i]),
+                "vertical": plane(vertical[i]),
+            }
+        )
+    return {
+        "channels": sorted(selected),
+        "angles_deg": angles_deg,
+        "beamwidth_threshold_db": -6,
+        "observation_distance_m": dataset.polar_observation_distance_m,
+        "phasor_convention": SOLVER_PHASOR_CONVENTION,
+        "samples": samples,
+    }
+
+
 def packaged_session(run):
     """Materialize the portable part of an artifact for the project archive."""
     from dataclasses import replace

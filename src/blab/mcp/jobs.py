@@ -8,11 +8,42 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+from blab.solve_eta import solver_status_warning
+
+
+def solve_error(code: str, message: str) -> ValueError:
+    # MCP transports include the exception text in tool errors.
+    return ValueError(f"{code}: {message}")
+
+
+def merge_solve_progress(previous, event):
+    fields = {
+        key: previous[key]
+        for key in (
+            "backend_id",
+            "elapsed_s",
+            "eta_s",
+            "freq_hz",
+            "frequency_count",
+            "mesh_warnings",
+            "output",
+            "solved_count",
+            "warning",
+        )
+        if key in previous
+    }
+    warning = solver_status_warning(event.get("message", ""))
+
+    if warning:
+        fields["warning"] = warning
+    return fields | event
+
 
 @dataclass
 class Job:
     id: str
     kind: str
+    context: dict[str, Any] = field(default_factory=dict)
     cancelled: Event = field(default_factory=Event)
     lock: Lock = field(default_factory=Lock)
     state: str = "running"
@@ -23,7 +54,7 @@ class Job:
 
     def report(self, progress: dict[str, Any]) -> None:
         with self.lock:
-            self.progress = dict(progress)
+            self.progress = merge_solve_progress(self.progress, progress) if self.kind == "solve" else dict(progress)
 
     def inspect(self) -> dict[str, Any]:
         with self.lock:
@@ -31,10 +62,11 @@ class Job:
             if state == "running" and self.cancelled.is_set():
                 state = "cancelling"
             return {
+                **self.context,
                 "job_id": self.id,
                 "kind": self.kind,
                 "state": state,
-                "progress": self.progress,
+                "progress": self.progress.copy(),
                 "result": self.result,
                 "error": self.error,
             }
@@ -51,8 +83,8 @@ class Jobs:
         self._lock = Lock()
         self._closed = False
 
-    def start(self, kind, work) -> dict[str, Any]:
-        job = Job(uuid4().hex, kind)
+    def start(self, kind, work, *, context=None) -> dict[str, Any]:
+        job = Job(uuid4().hex, kind, context or {})
 
         def run():
             try:
@@ -66,7 +98,9 @@ class Jobs:
             else:
                 with job.lock:
                     job.result = result
-                    job.state = "cancelled" if result.get("status") == "interrupted" else "completed"
+                    status = result.get("status")
+                    job.state = {"interrupted": "cancelled", "failed": "failed"}.get(status, "completed")
+                    job.error = result.get("error") if job.state == "failed" else None
 
         with self._lock:
             if self._closed:
@@ -81,8 +115,13 @@ class Jobs:
         with self._lock:
             job = self._jobs.get(job_id)
         if job is None:
-            raise ValueError("Unknown job ID.")
+            raise solve_error("unknown_job", "Unknown job ID.")
         return job
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            jobs = tuple(reversed(self._jobs.values()))
+        return [job.inspect() for job in jobs]
 
     def close(self):
         with self._lock:

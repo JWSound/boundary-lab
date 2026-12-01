@@ -19,8 +19,12 @@ The master switch disables both transports. Closing Boundary Lab stops the HTTP 
 1. Call `capabilities` and `tools/list` to discover session types and input schemas.
 2. Call `project_new` or `project_open` for a headless session. On HTTP, call `project_inspect` with `session_id: "desktop"` to inspect the current desktop project, including its unsaved edits.
 3. Pass the current revision to mutations. After a successful edit, use the revision returned by the tool. If an edit conflicts, reread the project and reconcile the changes.
-4. Call `project_validate` to inspect the prepared solve. `solve_start` returns a job ID. Use `job_status` and `job_cancel` to follow the job. A headless solve returns a run directory queryable with the `results_*` tools. Starting a desktop solve without overrides uses the Desktop's current solver and shows progress in the window.
+4. Call `project_validate` to inspect the prepared snapshot. Use `solve_start` with `execution_mode: "desktop"` to run the open project's current solver in the window. Wait until `project_inspect` reports `busy: false` and `has_solve_inputs: true`. Use `execution_mode: "snapshot"` for a separate solve with overrides. The default `auto` keeps the original routing. Use `job_list` to find jobs and `job_status` or `job_cancel` to follow them.
 5. Use `project_save` with an explicit destination for a new project and with `overwrite: true` when replacing an existing file. The desktop `plot` action also requires `overwrite: true` to replace existing images or data files. `project_update` accepts the same field names returned by `project_inspect`. Supplied collections replace their corresponding collections. Preference fields merge by key. Quantities keep their original units, excitation basis, and phasor convention.
+
+Use `solve_batch` with headless session IDs, their revisions and one new `project_output` ending in `.blab` per item. One job runs the snapshots in sequence and saves each completed project. Cancellation preserves finished packages and stops the active solve cooperatively. Job lists are available for the lifetime of the running server.
+
+Use `results_directivity` on a `.blab` project or a run directory. Supply optional channel names, angles in degrees and target frequencies. Each sample identifies the actual nearest solved frequency and returns horizontal and vertical complex pressure, SPL and −6 dB beamwidth. If a plane has no crossing on one side, its beamwidth is `null`.
 
 ## Feature-to-tool map
 

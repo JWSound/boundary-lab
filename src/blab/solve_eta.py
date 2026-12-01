@@ -64,6 +64,13 @@ class SolveTimeEstimator:
         return sum(solve_times_s) / len(solve_times_s) * max(self.total - self.completed, 0)
 
 
+def solver_status_warning(message: str | None) -> str | None:
+    """Keep the engine's LU fallback summary when subsequent stderr lines add details."""
+    if message and "BEAT GMRES stopped; falling back to the dense LU." in message:
+        return "The iterative solver did not converge. Retrying with dense LU."
+    return None
+
+
 class SolveProgress:
     """Elapsed time, ETA and warm-up history for one solve run, shared by GUI and CLI."""
 

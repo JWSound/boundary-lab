@@ -36,7 +36,15 @@ def test_mcp_stdio_round_trip_and_enable_switch(tmp_path, monkeypatch):
         async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
             await client.initialize()
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert {"project_open", "project_validate", "generator_start", "results_report"} <= names
+            assert {
+                "project_open",
+                "project_validate",
+                "generator_start",
+                "results_report",
+                "job_list",
+                "solve_batch",
+                "results_directivity",
+            } <= names
             assert "desktop_action" not in names
             new = await client.call_tool("project_new", {"directory": str(tmp_path)})
             assert not new.isError
@@ -385,6 +393,8 @@ def test_mcp_solve_commits_results_and_embeds_them_in_project(tmp_path, monkeypa
             output = next(item for item in self.request.outputs if item.id == "ui:exterior-pressure")
             channels = self.request.excitation_port_ids
             values = np.full((len(channels), len(output.options["points_m"])), 1 + 2j)
+            self.request.status_callback("┌ Warning: BEAT GMRES stopped; falling back to the dense LU.")
+            self.request.status_callback("└ @ BeatEngineDenseSolve.jl:1069")
             for frequency in self.request.frequencies_hz:
                 if stop_requested():
                     return
@@ -410,6 +420,7 @@ def test_mcp_solve_commits_results_and_embeds_them_in_project(tmp_path, monkeypa
         "run_headless_solve",
         lambda *args, **kwargs: run_headless_solve(*args, **(kwargs | {"backend": Solver()})),
     )
+    monkeypatch.setattr(mcp_tools, "working_runs_root", lambda: tmp_path / "runs")
     operations = Tools()
     project = operations.project_open(str(APP_ROOT / "examples/Simple_Sealed/simple_sealed.blab.json"))
     session, revision = project["session_id"], project["revision"]
@@ -429,6 +440,7 @@ def test_mcp_solve_commits_results_and_embeds_them_in_project(tmp_path, monkeypa
                 break
             time.sleep(0.02)
         assert job["state"] == "completed", job["error"]
+        assert "dense LU" in job["progress"]["warning"]
         result = operations.results_query(output, HORIZONTAL_POLAR_PRESSURE_ID, [400], {"observation": 0})
         assert result["samples"][0]["values"]["imag"] == [2]
         output_file = tmp_path / "on-axis.png"
@@ -439,6 +451,108 @@ def test_mcp_solve_commits_results_and_embeds_them_in_project(tmp_path, monkeypa
         opened = operations.project_open(project_path)
         result = operations.session_results(opened["session_id"], HORIZONTAL_POLAR_PRESSURE_ID, 400)
         assert result["values"]["real"][0][0] == 1
+
+        directivity = operations.results_directivity(project_path, [404], [-40, 40])
+        sample = directivity["samples"][0]
+        assert sample["frequency_hz"] == 400
+        assert sample["horizontal"]["relative_db"] == pytest.approx([0, 0])
+        assert sample["horizontal"]["beamwidth_deg"] is None
+        assert operations.results_directivity(output, [404], [-40, 40])["samples"] == [sample]
+
+        base = operations.project_open(str(APP_ROOT / "examples/Simple_Sealed/simple_sealed.blab.json"))
+        base = operations.project_update(
+            base["session_id"],
+            base["revision"],
+            {
+                "project_preferences": {"freq_count": 2, "freq_min_hz": 400, "freq_max_hz": 500},
+            },
+        )
+        items = [
+            mcp_tools.SolveBatchItem(
+                session_id=base["session_id"],
+                expected_revision=base["revision"],
+                project_output=str(tmp_path / filename),
+            )
+            for filename in ("batch-first.blab", "batch-second.blab")
+        ]
+        batch = operations.solve_batch(items, backend="beat_cpu")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            batch = operations.job_status(batch["job_id"])
+
+            if batch["state"] != "running":
+                break
+            time.sleep(0.02)
+        assert batch["state"] == "completed", batch
+        assert operations.job_list()["jobs"][0] == batch
+        for item, row in zip(items, batch["result"]["items"], strict=True):
+            assert row["state"] == "completed" and row["progress"]["solved_count"] == 2
+            reopened = operations.project_open(item.project_output)
+            assert operations.session_results(reopened["session_id"])["completion_mask"] == [True, True]
+    finally:
+        operations.close()
+
+
+def test_directivity_uses_connected_beam_and_complex_channel_sum():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from blab.mcp.solution import directivity_summary
+    from blab.polar_channels import PolarChannelBasis
+
+    axes = np.array([-90, -60, -30, 0, 30, 60, 90])
+    hf = 10 ** (np.array([3, -12, -6, 0, -6, -12, 3]) / 20) * (1 + 1j)
+    pressures = np.array([[hf, -hf / 2]])
+    basis = PolarChannelBasis(np.array([3000]), axes, ("HF", "MF"), pressures, pressures)
+    dataset = SimpleNamespace(results=True, polar_channel_basis=lambda: basis, polar_observation_distance_m=1.0)
+    total = directivity_summary(dataset, [3040], [0, 45], None)["samples"][0]["horizontal"]
+    single = directivity_summary(dataset, [3040], [0, 45], ["HF"])["samples"][0]["horizontal"]
+    assert total["beamwidth_deg"] == pytest.approx(60)
+    assert total["pressure_pa"]["real"][0] == pytest.approx(0.5)
+    assert total["on_axis_db_spl"] - single["on_axis_db_spl"] == pytest.approx(-6.0206)
+    assert total["relative_db"][1] == pytest.approx(20 * np.log10(abs((hf[4] + hf[5]) / (2 * hf[3]))))
+
+
+def test_solve_batch_cancel_leaves_pending_projects_unstarted(tmp_path, monkeypatch):
+    import time
+    from threading import Event
+
+    from blab.mcp.tools import SolveBatchItem
+
+    operations = Tools()
+    project = operations.project_new(str(tmp_path))
+    active = Event()
+    calls = []
+
+    def interruptible(path, payload, output, *, stop_requested, **options):
+        calls.append(output)
+        active.set()
+        deadline = time.monotonic() + 5
+        while not stop_requested() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return {"status": "interrupted"}
+
+    monkeypatch.setattr(operations, "_solve_snapshot", interruptible)
+    items = [
+        SolveBatchItem(
+            session_id=project["session_id"],
+            expected_revision=project["revision"],
+            project_output=str(tmp_path / filename),
+        )
+        for filename in ("first.blab", "second.blab")
+    ]
+    try:
+        job_id = operations.solve_batch(items)["job_id"]
+        assert active.wait(5)
+        operations.job_cancel(job_id)
+        deadline = time.monotonic() + 5
+        while (job := operations.job_status(job_id))["state"] == "cancelling" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert job["state"] == "cancelled"
+        assert [row["state"] for row in job["result"]["items"]] == ["cancelled", "cancelled"]
+        assert len(calls) == 1
+        assert not list(tmp_path.iterdir())
     finally:
         operations.close()
 
@@ -575,7 +689,14 @@ def test_gui_stop_settles_mcp_preparation_job(main_window, qapp, monkeypatch):
     monkeypatch.setattr("blab.ui.main_window.solve_workflow.inspect_system_meshes", wait_for_stop)
     project = dispatch(main_window, "project_inspect", {})
     request = {"command": "solve", "expected_revision": project["revision"]}
-    started = dispatch(main_window, "operation", request)
+    operations = Tools(desktop=lambda action, arguments: dispatch(main_window, action, arguments))
+    assert project["has_solve_inputs"] and not project["busy"]
+    with pytest.raises(ValueError, match="invalid_solve_mode"):
+        operations.solve_start("desktop", project["revision"], backend="beat_cpu", execution_mode="desktop")
+    started = operations.solve_start("desktop", project["revision"], execution_mode="desktop")
+    assert operations.job_list()["jobs"][0]["revision"] == project["revision"]
+    assert started["progress"]["phase"] == "preparing"
+    assert dispatch(main_window, "project_inspect", {})["busy"]
     try:
         main_window.cancel_current_operation()
         stopped = dispatch(main_window, "operation", {"command": "status", "job_id": started["job_id"]})

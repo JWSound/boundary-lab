@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from blab.generators.base import GenerationCompleted, GenerationRequest
-from blab.solve_eta import SolveProgress, format_solve_status, format_warm_up_status
+from blab.solve_eta import SolveProgress, format_solve_status, format_warm_up_status, solver_status_warning
 from blab.ui.application_state import OperationPhase, OperationState, SolveCompletion
 from blab.ui.generator_worker import GeneratorWorker
 from blab.ui.solve_progress import format_frequency_solve_timings
@@ -129,6 +129,8 @@ class SolveController(QObject):
         self._progress: SolveProgress | None = None
         self._expected_count = 0
         self._solved_count = 0
+        self._frequency_progress = {}
+        self.warning: str | None = None
         self._warm_up_message = ""
         # Warm-up can pass long stretches without worker events, so elapsed time ticks on its own.
         self._ticker = QTimer(self)
@@ -144,6 +146,24 @@ class SolveController(QObject):
     @property
     def active(self) -> bool:
         return self.state.active
+
+    def progress_snapshot(self) -> dict:
+        progress = {
+            "phase": self.state.phase.value,
+            "stage": "warm_up" if self._ticker.isActive() else self.state.phase.value,
+            "message": self.state.message,
+            "last error": self.last_error or "none",
+            "solved_count": self._solved_count,
+            "frequency_count": self._expected_count,
+            **self._frequency_progress,
+        }
+
+        if self._progress is not None:
+            progress["elapsed_s"] = self._progress.elapsed_s()
+
+        if self.warning is not None:
+            progress["warning"] = self.warning
+        return progress
 
     def start(self, request: PreparedSystemSolve) -> bool:
         if self.active:
@@ -174,6 +194,8 @@ class SolveController(QObject):
     def _begin_run(self, expected_count: int) -> None:
         self._expected_count = expected_count
         self._solved_count = 0
+        self._frequency_progress = {}
+        self.warning = None
         self._progress = SolveProgress(expected_count, clock=self.clock, history=self.warm_up_history)
         self._failed = False
         self._cancelled = False
@@ -222,6 +244,7 @@ class SolveController(QObject):
         # Results arriving while cancelling neither count as a finished warm-up nor need an ETA.
         if self.state.phase == OperationPhase.RUNNING:
             timing = self._progress.frequency_fields()
+            self._frequency_progress = {"frequency_hz": float(result.freq_hz), "eta_s": timing["eta_s"]}
             message = format_solve_status(
                 self._solved_count, self._expected_count, result.freq_hz, timing["elapsed_s"], timing["eta_s"]
             )
@@ -253,6 +276,15 @@ class SolveController(QObject):
 
     @Slot(str)
     def _on_status(self, message: str) -> None:
+        warning = solver_status_warning(message)
+
+        if warning:
+            self.warning = warning
+            message = warning
+        elif self.warning and message.startswith(("│", "└")):
+            # Julia sends the warning's structured log fields as separate lines.
+            return
+
         # Backend detail remains in the worker's logs. Warm-up phases are shown;
         # after the first result, the last completed frequency stays until the next.
         if self._solved_count or self.state.phase != OperationPhase.RUNNING:

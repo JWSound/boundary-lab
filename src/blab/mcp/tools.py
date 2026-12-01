@@ -6,6 +6,7 @@ import json
 import os
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, StrictBool
@@ -18,7 +19,7 @@ from blab.headless import (
     run_headless_solve,
     validation_summary,
 )
-from blab.mcp.jobs import Jobs
+from blab.mcp.jobs import Jobs, merge_solve_progress, solve_error
 from blab.mcp.projects import Projects
 from blab.paths import working_runs_root
 from blab.solve_results.artifact import ResultRun
@@ -36,6 +37,14 @@ class DesktopActionArguments(BaseModel):
     discard: StrictBool = False
     discard_results: StrictBool = False
     overwrite: StrictBool = False
+
+
+class SolveBatchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    expected_revision: str
+    project_output: str
 
 
 def _frequencies(run, requested):
@@ -81,7 +90,7 @@ class Tools:
 
         current = self._desktop("project_inspect")
         if current["revision"] != expected_revision:
-            raise ValueError("Project revision changed. Read the session before retrying.")
+            raise solve_error("revision_conflict", "Project revision changed. Read the session before retrying.")
         base = Path(current["path"]).parent if current["path"] else Path.cwd()
         return Path(current["path"]) if current["path"] else base / "untitled.blab.json", current["project"]
 
@@ -216,17 +225,24 @@ class Tools:
         julia_executable: str = "julia",
         julia_threads: str | None = None,
         mesh_warnings: Literal["reject", "continue"] = "reject",
+        execution_mode: Literal["auto", "desktop", "snapshot"] = "auto",
     ) -> Json:
-        """Start a snapshot solve, or use the live desktop workflow when no solve overrides are supplied."""
-        if (
-            session_id == "desktop"
-            and output_dir is None
+        """Start a desktop or snapshot solve. Auto preserves implicit desktop selection without overrides."""
+        use_desktop = (
+            output_dir is None
             and request is None
             and backend == "beat_auto"
             and server_url is None
             and julia_executable == "julia"
             and julia_threads is None
-        ):
+        )
+
+        if execution_mode == "desktop" and (session_id != "desktop" or not use_desktop):
+            raise solve_error(
+                "invalid_solve_mode", "Desktop mode requires the desktop session and its solver settings."
+            )
+
+        if session_id == "desktop" and execution_mode != "snapshot" and use_desktop:
             return self._desktop(
                 "operation",
                 {
@@ -237,56 +253,200 @@ class Tools:
             )
 
         path, payload = self._snapshot(session_id, expected_revision)
-
-        def solve(job):
-            from blab.mcp.geometry import solve_warnings
-
-            project, spec, backend_id, prepared = self._prepare(
+        return self.jobs.start(
+            "solve",
+            lambda job: self._solve_snapshot(
                 path,
                 payload,
-                request,
-                backend,
-                julia_executable,
-                server_url,
+                output_dir or working_runs_root() / f"mcp-{job.id}",
+                session_id=session_id,
+                revision=expected_revision,
+                request=request,
+                backend=backend,
+                julia_executable=julia_executable,
+                julia_threads=julia_threads,
+                server_url=server_url,
+                mesh_warnings=mesh_warnings,
+                report=job.report,
+                stop_requested=job.cancelled.is_set,
+            ),
+            context={
+                "execution_mode": "snapshot",
+                "session_id": session_id,
+                "revision": expected_revision,
+                "project_path": str(path),
+            },
+        )
+
+    def _solve_snapshot(
+        self,
+        path,
+        payload,
+        output,
+        *,
+        session_id,
+        revision,
+        request,
+        backend,
+        julia_executable,
+        julia_threads,
+        server_url,
+        mesh_warnings,
+        report,
+        stop_requested,
+    ):
+        from blab.mcp.geometry import solve_warnings
+
+        output = Path(output).resolve()
+        report({"event": "preparing", "output": str(output), "solved_count": 0})
+        project, spec, backend_id, prepared = self._prepare(
+            path, payload, request, backend, julia_executable, server_url
+        )
+        warnings = solve_warnings(project, prepared)
+
+        if warnings["near_coincident_vertices"] or warnings.get("topology", {}).get("has_warnings"):
+            report({"backend_id": backend_id, "mesh_warnings": warnings})
+
+            if mesh_warnings == "reject":
+                raise solve_error("mesh_warnings", "Mesh warnings require repair or mesh_warnings=continue.")
+
+        remote = None
+
+        if server_url:
+            from blab.remote import RemoteBackend
+
+            remote = RemoteBackend(server_url, token=os.environ.get("BLAB_SERVER_TOKEN"))
+
+        if stop_requested():
+            return {"status": "interrupted", "output": str(output)}
+
+        try:
+            result = run_headless_solve(
+                project,
+                prepared,
+                output_dir=output,
+                backend_id=backend_id,
+                public_request=spec.raw,
+                julia_executable=self._julia(julia_executable),
+                julia_threads=julia_threads,
+                event_callback=report,
+                backend=remote,
+                stop_requested=stop_requested,
             )
-            warnings = solve_warnings(project, prepared)
-            if warnings["near_coincident_vertices"] or warnings.get("topology", {}).get("has_warnings"):
-                job.report({"mesh_warnings": warnings})
-                if mesh_warnings == "reject":
-                    raise ValueError("Mesh warnings require repair or mesh_warnings=continue.")
+        except KeyboardInterrupt:
+            result = {"status": "interrupted", "output": str(output)}
 
-            output = Path(output_dir).resolve() if output_dir else working_runs_root() / f"mcp-{job.id}"
-            remote = None
-            if server_url:
-                from blab.remote import RemoteBackend
+        if session_id != "desktop" and (output / "manifest.json").is_file() and ResultRun(output).completed:
+            self.projects.record_run(session_id, revision, output)
+        return result
 
-                remote = RemoteBackend(server_url, token=os.environ.get("BLAB_SERVER_TOKEN"))
+    def solve_batch(
+        self,
+        items: list[SolveBatchItem],
+        backend: str = "beat_auto",
+        julia_executable: str = "julia",
+        julia_threads: str | None = None,
+        mesh_warnings: Literal["reject", "continue"] = "reject",
+    ) -> Json:
+        """Queue revision-checked headless projects and save each completed solve to a new .blab file."""
+        if not items or any(item.session_id == "desktop" for item in items):
+            raise ValueError("Supply at least one headless project session.")
 
-            try:
-                result = run_headless_solve(
-                    project,
-                    prepared,
-                    output_dir=output,
-                    backend_id=backend_id,
-                    public_request=spec.raw,
-                    julia_executable=self._julia(julia_executable),
-                    julia_threads=julia_threads,
-                    event_callback=job.report,
-                    backend=remote,
-                    stop_requested=job.cancelled.is_set,
-                )
-            except KeyboardInterrupt:
-                result = {"status": "interrupted", "output": str(output)}
+        targets = [Path(item.project_output).resolve() for item in items]
 
-            if (
-                session_id != "desktop"
-                and (Path(output) / "manifest.json").is_file()
-                and ResultRun(Path(output)).completed
+        if len(set(targets)) != len(targets) or any(path.suffix.lower() != ".blab" for path in targets):
+            raise ValueError("Each batch item requires a distinct .blab output path.")
+
+        snapshots = [self._snapshot(item.session_id, item.expected_revision) for item in items]
+        for target in targets:
+            if target.exists():
+                raise FileExistsError(f"Project already exists: {target}")
+
+        def solve(job):
+            from blab.mcp.solution import packaged_session
+            from blab.project.package import write_package
+
+            rows = [
+                {
+                    "session_id": item.session_id,
+                    "revision": item.expected_revision,
+                    "project_path": str(path),
+                    "project_output": str(target),
+                    "state": "queued",
+                }
+                for item, (path, _), target in zip(items, snapshots, targets, strict=True)
+            ]
+            lock = Lock()
+
+            def publish():
+                job.report({"items": [row.copy() for row in rows]})
+
+            for index, (item, (path, payload), target, row) in enumerate(
+                zip(items, snapshots, targets, rows, strict=True)
             ):
-                self.projects.record_run(session_id, expected_revision, output)
-            return result
+                if job.cancelled.is_set():
+                    break
 
-        return self.jobs.start("solve", solve)
+                output = working_runs_root() / f"mcp-{job.id}" / str(index + 1)
+                with lock:
+                    row.update(state="running", run_path=str(output))
+                    publish()
+
+                def report(event, row=row):
+                    # The engine may report stderr from a different thread.
+                    with lock:
+                        if row["state"] == "running":
+                            row["progress"] = merge_solve_progress(row.get("progress", {}), event)
+                            publish()
+
+                try:
+                    result = self._solve_snapshot(
+                        path,
+                        payload,
+                        output,
+                        session_id=item.session_id,
+                        revision=item.expected_revision,
+                        request=None,
+                        backend=backend,
+                        julia_executable=julia_executable,
+                        julia_threads=julia_threads,
+                        server_url=None,
+                        mesh_warnings=mesh_warnings,
+                        report=report,
+                        stop_requested=job.cancelled.is_set,
+                    )
+
+                    if result.get("status") == "interrupted":
+                        completion = {"state": "cancelled"}
+                    else:
+                        write_package(target, payload, session=packaged_session(ResultRun(output)), overwrite=False)
+                        completion = {"state": "completed"}
+                except Exception as error:
+                    completion = {"state": "failed", "error": str(error)}
+
+                with lock:
+                    row.update(completion)
+                    publish()
+
+            with lock:
+                for row in rows:
+                    if row["state"] == "queued":
+                        row["state"] = "cancelled"
+                publish()
+
+            if any(row["state"] == "cancelled" for row in rows):
+                return {"status": "interrupted", "items": rows}
+
+            if any(row["state"] == "failed" for row in rows):
+                return {"status": "failed", "error": "One or more batch items failed.", "items": rows}
+            return {"items": rows}
+
+        return self.jobs.start("solve_batch", solve, context={"execution_mode": "snapshot"})
+
+    def job_list(self) -> Json:
+        """List jobs known to this server, including desktop solves on Streamable HTTP."""
+        desktop_jobs = self._desktop("operation", {"command": "list"})["jobs"] if self.desktop else []
+        return {"jobs": desktop_jobs + self.jobs.list()}
 
     def job_status(self, job_id: str) -> Json:
         """Read job state, latest progress, error, and output artifacts."""
@@ -453,6 +613,38 @@ class Tools:
             output_format=format,
         )
         return _result_output(payload, output_path)
+
+    def results_directivity(
+        self,
+        path: str,
+        frequencies_hz: list[float] | None = None,
+        angles_deg: list[float] | None = None,
+        channels: list[str] | None = None,
+        output_path: str | None = None,
+    ) -> Json:
+        """Query nearest saved frequencies, complex pressure, SPL and −6 dB beamwidth from a run or .blab project."""
+        from blab.mcp.solution import directivity_summary
+
+        target = Path(path).resolve()
+        angles = [0.0] if angles_deg is None else angles_deg
+
+        if target.suffix.lower() == ".blab":
+            from tempfile import TemporaryDirectory
+
+            from blab.project.package import read_package
+
+            with TemporaryDirectory(prefix="boundary-lab-directivity-") as temporary:
+                _, _, session = read_package(target, with_results=True, asset_parent=temporary)
+                dataset = (session or {}).get("live_dataset")
+                result = directivity_summary(dataset, frequencies_hz, angles, channels)
+        else:
+            from blab.solve_results.catalog import catalog_dataset
+
+            run = ResultRun(target)
+            dataset, _, _ = catalog_dataset(run, "horizontal-isobar", _frequencies(run, None))
+            result = directivity_summary(dataset, frequencies_hz, angles, channels)
+
+        return _result_output({"path": str(target), **result}, output_path)
 
     def results_plane(
         self,

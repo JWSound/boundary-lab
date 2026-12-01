@@ -132,23 +132,30 @@ class McpRuntime(QObject):
         job = self.desktop_jobs.get(job_id)
 
         if job is not None and job["state"] != "cancelled":
-            job.update(state="failed", error=error)
+            job.update(state="failed", error=error, error_code="solve_preparation_failed")
+            job["progress"].update(phase="failed", stage="failed", message=error)
 
     def _solve_preparation_cancelled(self, job_id: str) -> None:
         job = self.desktop_jobs.get(job_id)
 
         if job is not None:
             job["state"] = "cancelled"
+            job["progress"].update(phase="cancelled", stage="cancelled", message="Solve preparation cancelled")
 
     def _solve_finished(self, job_id, completion, result):
         job = self.desktop_jobs.get(job_id)
         if job is not None:
+            controller = self.window.solve_controller
             job.update(
                 state=completion.phase.value,
                 solved_count=completion.solved_count,
                 frequency_count=completion.expected_count,
                 result_id=result.run_id if result else None,
+                progress=controller.progress_snapshot() | {"elapsed_s": completion.elapsed_s, "eta_s": None},
             )
+
+            if completion.phase.value == "failed":
+                job.update(error=controller.last_error, error_code="solve_failed")
 
     def close(self):
         with self._lock:

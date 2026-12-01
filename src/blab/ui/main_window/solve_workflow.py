@@ -41,6 +41,7 @@ from blab.physical_model import (
     ComponentKind,
     ExcitationPortKind,
     PhysicalSolveKind,
+    PhysicalSystem,
     infer_physical_solve_kind,
 )
 from blab.project.migration import (
@@ -122,13 +123,19 @@ class SolveWorkflowController(QObject):
         self._provider_job_id: str | None = None
         self._continue_provider_mesh_warnings = False
 
+    def provider_solve_system(self) -> PhysicalSystem | None:
+        system = self._project().physical_system
+        return system if system and system.excitation_ports and self._inputs.has_solver_meshes() else None
+
     def start_provider_solve(self, job_id: str, *, continue_mesh_warnings: bool = False) -> None:
         """Use the regular preparation/results path without provider-owned settings."""
         if self._provider_job_id is not None or self._geometry_controller.active or self._solve_controller.active:
             raise ValueError("The host is busy.")
-        system = self._project().physical_system
-        if system is None or not system.excitation_ports or not self._inputs.has_solver_meshes():
+        system = self.provider_solve_system()
+
+        if system is None:
             raise ValueError("The accepted physical system requires meshes and excitation ports before solving.")
+
         kind = infer_physical_solve_kind(system)
         self._provider_job_id = job_id
         self._continue_provider_mesh_warnings = continue_mesh_warnings
@@ -456,7 +463,10 @@ class SolveWorkflowController(QObject):
                 PhysicalSolveKind.INTERIOR_FEM: "Initializing interior FEM solver...",
             }.get(prepared.solve_kind, "Initializing coupled solver...")
             if not self._start_prepared_system_solve(prepared, status):
-                self._view.show_status("Solve cancelled")
+                if provider_job_id is not None:
+                    failed(ValueError("The prepared solve could not start."))
+                else:
+                    self._view.show_status("Solve cancelled")
 
         if self._preparations is not None:
             self._preparations.submit(
