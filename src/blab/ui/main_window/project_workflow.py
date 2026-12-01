@@ -352,6 +352,9 @@ class ProjectWorkflowController(QObject):
             self._forget_recent(path)
             self._view.warn("Open project failed", f"Recent project not found:\n{path}")
             return
+        self.open_selected_project(path)
+
+    def open_selected_project(self, path: Path) -> None:
         if not self.confirm_unsaved_project_changes("open_project"):
             return
         self._load_project_from_path(path)

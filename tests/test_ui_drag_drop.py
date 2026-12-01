@@ -1,9 +1,12 @@
 import os
 from pathlib import Path
 
+import pytest
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtWidgets import QApplication, QWidget
 
 from blab.ui.dialogs import MeshDropTable
 from blab.ui.main_window import AthScriptEditor
@@ -28,6 +31,75 @@ class _DropEvent:
 
     def mimeData(self) -> _MimeData:
         return self._mime_data
+
+
+class _FileDropWidget(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.dropped = []
+
+    def dragEnterEvent(self, event):  # noqa: N802 - Qt override
+        event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):  # noqa: N802 - Qt override
+        event.acceptProposedAction()
+
+    def dropEvent(self, event):  # noqa: N802 - Qt override
+        self.dropped.extend(event.mimeData().urls())
+        event.acceptProposedAction()
+
+
+def _send_file_drop(widget, path):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    for event_type in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
+        event = event_type(QPointF(), *args)
+        QApplication.sendEvent(widget, event)
+        assert event.isAccepted()
+    QApplication.processEvents()
+
+
+@pytest.mark.parametrize("filename", ["speaker.BLAB", "speaker.blab.json"])
+def test_project_drop_in_mesh_preview_uses_normal_project_open(main_window, tmp_path, monkeypatch, filename):
+    viewer = _FileDropWidget(main_window.preview)
+    workflow = main_window.project_workflow
+    pending = []
+    prompts = []
+
+    def confirm(action):
+        prompts.append(action)
+        return True
+
+    monkeypatch.setattr(workflow, "_load_project_from_path", pending.append)
+    monkeypatch.setattr(workflow, "confirm_unsaved_project_changes", confirm)
+
+    project = tmp_path / filename
+    _send_file_drop(viewer, project)
+
+    assert prompts == ["open_project"]
+    assert pending == [project]
+    assert viewer.dropped == []
+
+    mesh = tmp_path / "speaker.msh"
+    _send_file_drop(viewer, mesh)
+    assert viewer.dropped == [QUrl.fromLocalFile(str(mesh))]
+    assert pending == [project]
+
+
+def test_project_drop_in_editor_respects_cancelling_the_unsaved_prompt(main_window, tmp_path, monkeypatch):
+    editor = main_window.editor_pages.currentWidget()
+    workflow = main_window.project_workflow
+    pending = []
+    monkeypatch.setattr(workflow, "_load_project_from_path", pending.append)
+    monkeypatch.setattr(workflow, "confirm_unsaved_project_changes", lambda _action: False)
+
+    content = editor.toPlainText()
+    _send_file_drop(editor.viewport(), tmp_path / "speaker.blab")
+
+    assert editor.toPlainText() == content
+    assert pending == []
 
 
 def test_ath_script_editor_accepts_cfg_drop_path(tmp_path: Path) -> None:
