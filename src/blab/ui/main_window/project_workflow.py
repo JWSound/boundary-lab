@@ -61,6 +61,7 @@ from blab.ui.main_window.geometry_store import GeometryStore
 from blab.ui.main_window.project_session import ProjectSession, canonical_payload
 from blab.ui.main_window.workflow_view import (
     FrequencyRange,
+    JsonSaveChoice,
     ProjectInputs,
     UnsavedChoice,
     WorkflowView,
@@ -239,7 +240,10 @@ class ProjectWorkflowController(QObject):
     def has_unsaved_project_changes(self) -> bool:
         packaged = self._session.path is None or self._session.path.suffix.lower() == ".blab"
         results_changed = packaged and self._include_results and self._current_run_id() != self._saved_run_id
-        snapshots_changed = packaged and self._snapshots.revision != self._saved_snapshots_revision
+        # A .blab.json cannot hold Snapshots, so only its Snapshots (not Latest) keep it unsaved: the save warns.
+        snapshots_changed = self._snapshots.revision != self._saved_snapshots_revision and (
+            packaged or self._unsaveable_snapshot_count() > 0
+        )
         return results_changed or snapshots_changed or self._session.has_unsaved_changes(self.project_payload())
 
     def confirm_unsaved_project_changes(self, action: str) -> bool:
@@ -287,7 +291,17 @@ class ProjectWorkflowController(QObject):
     def save_project(self) -> bool:
         if self._session.path is None:
             return self.save_project_as()
+        if self._session.path.suffix.lower() != ".blab" and (count := self._unsaveable_snapshot_count()):
+            choice = self._view.ask_save_json_without_snapshots(count)
+            if choice is JsonSaveChoice.PACKAGE:
+                return self.save_project_as()
+            if choice is not JsonSaveChoice.JSON:
+                return False
         return self._save_project_to_path(self._session.path)
+
+    def _unsaveable_snapshot_count(self) -> int:
+        """The Snapshots a .blab.json save would drop; Latest is just the last solve and is not counted."""
+        return sum(not entry.is_latest for entry in self._snapshots.snapshots.entries_in_list_order())
 
     @Slot()
     def save_project_as(self) -> bool:
@@ -330,6 +344,7 @@ class ProjectWorkflowController(QObject):
                 self._saved_run_id = self._current_run_id()
             else:
                 project_path = write_project_file(path, self.project_payload())
+                self._saved_snapshots_revision = self._snapshots.revision
             self._session.path = project_path
             self._remember_recent(project_path)
             self.mark_project_clean()

@@ -26,6 +26,7 @@ from blab.ui.application_state import OperationPhase
 from blab.ui.error_dialog import ErrorDialog
 from blab.ui.main_window.workflow_view import (
     FrequencyRange,
+    JsonSaveChoice,
     UnsavedChoice,
     WorkflowControls,
     workflow_controls,
@@ -487,6 +488,30 @@ class ViewBuilderMixin:
         if clicked is discard_button:
             return UnsavedChoice.DISCARD
         return UnsavedChoice.CANCEL
+
+    def ask_save_json_without_snapshots(self, count: int) -> JsonSaveChoice:
+        noun = "Snapshot" if count == 1 else "Snapshots"
+        message = QMessageBox(
+            QMessageBox.Warning,
+            "Snapshots Not Saved",
+            (
+                f"A .blab.json project file cannot hold Snapshots; saving it drops {count} {noun}.\n\n"
+                "Save as a .blab package to keep them."
+            ),
+            QMessageBox.NoButton,
+            self,
+        )
+        package_button = message.addButton("Save as .blab...", QMessageBox.AcceptRole)
+        json_button = message.addButton(f"Save JSON without {noun}", QMessageBox.DestructiveRole)
+        message.addButton("Cancel", QMessageBox.RejectRole)
+        message.setDefaultButton(package_button)
+        message.exec()
+        clicked = message.clickedButton()
+        if clicked is package_button:
+            return JsonSaveChoice.PACKAGE
+        if clicked is json_button:
+            return JsonSaveChoice.JSON
+        return JsonSaveChoice.CANCEL
 
     def choose_open_file(self, title: str, file_filter: str) -> Path | None:
         return self.file_dialogs.open_file(self, title, file_filter)

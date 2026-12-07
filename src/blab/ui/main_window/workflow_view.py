@@ -32,6 +32,14 @@ class UnsavedChoice(Enum):
     CANCEL = "cancel"
 
 
+class JsonSaveChoice(Enum):
+    """What the user chose when saving Snapshots to a ``.blab.json``, which cannot hold them."""
+
+    PACKAGE = "package"
+    JSON = "json"
+    CANCEL = "cancel"
+
+
 @dataclass(frozen=True)
 class WorkflowControls:
     """Desired enabled-state of the primary workflow controls."""
@@ -311,6 +319,9 @@ class WorkflowView(Protocol):
         ``closing`` only changes the wording: closing the window discards the
         work outright, whereas every other action can still save first.
         """
+
+    def ask_save_json_without_snapshots(self, count: int) -> JsonSaveChoice:
+        """Warn that saving a ``.blab.json`` drops ``count`` Snapshots and report the choice."""
 
     def choose_open_file(self, title: str, file_filter: str) -> Path | None:
         """Ask the user to pick an existing file. None if they cancelled.
