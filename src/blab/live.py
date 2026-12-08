@@ -263,7 +263,7 @@ class LiveSolveDataset:
         channel_group_delay_ms, summed_group_delay_ms = group_delay_from_channel_pressures(
             freqs,
             aligned_pressures,
-            configured_delay_s=known_delay_s,
+            known_delay_s=known_delay_s,
         )
         labels = np.concatenate((np.asarray(["Sum"]), channel_names.astype(str)))
         values = np.vstack((summed_group_delay_ms, channel_group_delay_ms)).astype(
@@ -517,7 +517,7 @@ def group_delay_from_channel_pressures(
     freqs_hz: np.ndarray,
     channel_pressures: np.ndarray,
     *,
-    configured_delay_s: np.ndarray | None = None,
+    known_delay_s: np.ndarray | None = None,
     valid_relative_db: float = GROUP_DELAY_VALID_RELATIVE_DB,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Derive channel and summed group delay from standard-audio responses.
@@ -539,11 +539,11 @@ def group_delay_from_channel_pressures(
         raise ValueError("Channel pressures must have shape (channel, frequency).")
     delays = (
         np.zeros(pressures.shape[0], dtype=np.float64)
-        if configured_delay_s is None
-        else np.asarray(configured_delay_s, dtype=np.float64)
+        if known_delay_s is None
+        else np.asarray(known_delay_s, dtype=np.float64)
     )
     if delays.shape != (pressures.shape[0],) or not np.all(np.isfinite(delays)):
-        raise ValueError("Configured channel delays must be finite and match the channel count.")
+        raise ValueError("Known channel delays must be finite and match the channel count.")
 
     omega = 2.0 * np.pi * frequencies
     channel_group_delay_s = np.full(pressures.shape, np.nan, dtype=np.float64)

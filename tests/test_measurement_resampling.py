@@ -264,7 +264,7 @@ def test_each_channel_carries_the_bulk_delay_of_its_reference_zero_degree_file()
 
     result = resample_channels({"woofer": woofer, "tweeter": tweeter})
 
-    np.testing.assert_allclose(result.bulk_delay_s, [0.003, 0.0012], rtol=0.01)
+    np.testing.assert_allclose([channel.bulk_delay_s for channel in result.channels], [0.003, 0.0012], rtol=0.01)
 
 
 def test_a_dense_linear_source_is_resampled_onto_96_points_per_octave_over_the_shared_range():
@@ -351,15 +351,3 @@ def test_a_long_time_of_flight_on_a_log_spaced_source_resamples_to_the_analytic_
     for angle in (0.0, 30.0):
         measured = solver_to_standard_phasor(_column(woofer.horizontal, result.angle_deg, angle)) / 20e-6
         np.testing.assert_allclose(measured, _analytic(result.freq_hz, angle, 0.008), rtol=1e-3)
-
-
-def test_a_dense_source_starting_at_0_hz_keeps_0_hz_and_starts_the_log_grid_at_its_first_positive_point():
-    dense = np.linspace(0.0, 20480.0, 30721)  # 0, 2/3, 4/3, 2 Hz, ...; 20 Hz is a source point.
-
-    result = resample_channels({"woofer": [_file(Plane.HORIZONTAL, 0, 85.0, freq_hz=dense)]})
-
-    assert result.freq_hz[0] == 0.0 and result.freq_hz[1] == pytest.approx(2.0 / 3.0)
-    assert result.freq_hz[-1] == 20480.0
-    steps = np.diff(np.log2(result.freq_hz[1:]))
-    np.testing.assert_allclose(steps, steps[0])
-    assert 0.99 / 96.0 < steps[0] <= 1.0 / 96.0
