@@ -18,10 +18,11 @@ from blab.acoustic_materials import miki_wall_impedance_parameters
 from blab.ath import read_surface_physical_names
 from blab.config import RadiatorConfig
 from blab.interface_conform import InterfaceConformError, validate_conforming_interfaces
-from blab.mesh_inventory import inspect_system_mesh_variants, inspect_system_meshes
+from blab.mesh_inventory import AvailableSystemMesh, inspect_system_mesh_variants, inspect_system_meshes
 from blab.observation_planes import ObservationPlaneType, new_observation_plane
 from blab.physical_compiler import PhysicalSystemCompiler
 from blab.physical_model import (
+    AcousticRegion,
     AcousticRegionKind,
     Boundary,
     BoundaryKind,
@@ -30,6 +31,7 @@ from blab.physical_model import (
     MeshResource,
     PhysicalGroupRef,
     PhysicalSolveKind,
+    PhysicalSystem,
     infer_physical_solve_kind,
 )
 from blab.project.migration import PhysicalSystemMigrationError, seed_exterior_system
@@ -2194,3 +2196,42 @@ def test_boundary_selection_identifies_surface_by_mesh_and_clears_on_tab_change(
     dialog.tabs.setCurrentWidget(dialog.regions_tab)
     assert selected[-1] is None
     dialog.close()
+
+
+def test_a_region_spanning_several_volume_groups_lists_their_boundaries_and_keeps_them_all() -> None:
+    """A generated mesh can hold touching air bodies in one bounded region, one volume group each."""
+    mesh = AvailableSystemMesh(
+        name="Chamber",
+        source_file="chamber.msh",
+        file="chamber.msh",
+        scale_to_m=0.001,
+        translation_m=(0.0, 0.0, 0.0),
+        surface_groups=("walls", "Driver", "Port wall"),
+        volume_groups=("Chamber", "Port"),
+        has_tetrahedra=True,
+        surface_groups_by_volume=(("Chamber", ("walls", "Driver")), ("Port", ("walls", "Port wall"))),
+    )
+    volume_groups = tuple(PhysicalGroupRef("mesh:chamber", 3, name) for name in ("Chamber", "Port"))
+    region = AcousticRegion(
+        "region:chamber", "Chamber", AcousticRegionKind.BOUNDED_AIR, ("mesh:chamber",), volume_groups
+    )
+    boundaries = tuple(
+        Boundary(f"boundary:{name}", name, region.id, PhysicalGroupRef("mesh:chamber", 2, name), BoundaryKind.RIGID)
+        for name in ("walls", "Driver", "Port wall")
+    )
+    system = PhysicalSystem(
+        "system",
+        "System",
+        (MeshResource("mesh:chamber", "Chamber", "chamber.msh", MeshPurpose.FEM_VOLUME, 0.001),),
+        (region,),
+        boundaries,
+    )
+    dialog = SystemConfigDialog((mesh,), system, ("main",))
+
+    table = dialog.boundaries_table
+    listed = {table.item(row, 2).text() for row in range(table.rowCount())}
+    assert listed == {"walls", "Driver", "Port wall"}  # Port wall lies next to the second volume group only
+    (applied,) = dialog.physical_system().regions
+    assert applied.volume_groups == volume_groups
+    assert {b.id for b in dialog.physical_system().boundaries} == {b.id for b in boundaries}
+    dialog.deleteLater()
