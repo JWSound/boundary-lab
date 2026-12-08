@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -10,8 +11,10 @@ import numpy as np
 from blab.acoustic_impedance import normalize_generalized_impedance
 from blab.channel_synthesis import (
     channel_drive,
+    channel_drives,
     channel_voltage_gain,
     complex_reference_pressure,
+    complex_reference_pressures,
     flat_target_corrections,
     pressure_to_spl,
     synthesize_channel_basis_spl,
@@ -212,7 +215,7 @@ class LiveSolveDataset:
         channel_count = channel_names.size
         if channel_count == 0:
             raise ValueError("No solved channels are available for on-axis export.")
-        pressures = np.empty((channel_count, len(ordered)), dtype=np.complex64)
+        weighted = np.empty((len(ordered), channel_count, self.polar_angle_deg.size), dtype=np.complex64)
         angles = np.asarray(self.polar_angle_deg, dtype=np.float32)
 
         for freq_index, result in enumerate(ordered):
@@ -225,14 +228,10 @@ class LiveSolveDataset:
             if horizontal.ndim != 2 or horizontal.shape != (channel_count, angles.size):
                 raise ValueError("Channel-basis pressure dimensions are inconsistent with the polar samples.")
 
-            weights = self._channel_basis_weights(result)
-            for channel_index in range(channel_count):
-                pressures[channel_index, freq_index] = complex_reference_pressure(
-                    horizontal[channel_index] * weights[channel_index],
-                    angles,
-                    0.0,
-                )
+            weighted[freq_index] = horizontal * self._channel_basis_weights(result)[:, np.newaxis]
 
+        on_axis = complex_reference_pressures(weighted.reshape(len(ordered) * channel_count, angles.size), angles, 0.0)
+        pressures = on_axis.reshape(len(ordered), channel_count).T.astype(np.complex64)
         freqs = np.asarray([item.freq_hz for item in ordered], dtype=np.float32)
         return freqs, channel_names, pressures
 
@@ -352,6 +351,7 @@ class LiveSolveDataset:
                 flat_target_reference_angle_deg=self.flat_target_reference_angle_deg,
                 flat_target_enabled=self.flat_target_normalization_enabled,
                 voltage_channel_names=self.voltage_channel_names,
+                drive=self._channel_drive,
             )
             return (
                 synthesized["horizontal_spl_norm_db"],
@@ -393,7 +393,7 @@ class LiveSolveDataset:
         )
         return np.asarray(
             [
-                channel_drive(
+                self._channel_drive(
                     channel_configs_by_name.get(str(channel_name), ChannelConfig(name=str(channel_name))),
                     float(result.freq_hz),
                 )
@@ -409,6 +409,25 @@ class LiveSolveDataset:
             ],
             dtype=np.complex64,
         )
+
+    def _channel_drive(self, channel: ChannelConfig, freq_hz: float) -> complex:
+        """:func:`channel_drive` at one solved frequency, computed for every solved frequency at once and cached.
+
+        A Measurement holds tens of thousands of frequencies: one filter design per frequency froze the GUI for
+        minutes. The cache holds a copy of each channel's settings, so an edited channel computes new drives.
+        """
+
+        # A plain attribute, not a dataclass field: result_io saves every field and replace() copies them.
+        cache: dict[str, tuple[ChannelConfig, dict[float, complex]]] = self.__dict__.setdefault(
+            "_channel_drive_cache", {}
+        )
+        cached = cache.get(channel.name)
+        if cached is None or cached[0] != channel or (freq_hz not in cached[1] and freq_hz in self.results):
+            freqs = np.asarray(sorted(self.results), dtype=np.float64)
+            cached = (copy.deepcopy(channel), dict(zip(freqs.tolist(), channel_drives(channel, freqs).tolist())))
+            cache[channel.name] = cached
+        drive = cached[1].get(freq_hz)
+        return channel_drive(channel, freq_hz) if drive is None else drive
 
     def channel_basis_weights(self, result: FrequencyResult) -> np.ndarray:
         """Return the complex drive applied to each grouped channel basis."""
@@ -428,6 +447,7 @@ class LiveSolveDataset:
                 flat_target_reference_angle_deg=self.flat_target_reference_angle_deg,
                 flat_target_enabled=self.flat_target_normalization_enabled,
                 voltage_channel_names=self.voltage_channel_names,
+                drive=self._channel_drive,
             )
             return synthesized["sphere_spl_norm_db"]
         return result.sphere_spl_norm_db
@@ -444,17 +464,11 @@ class LiveSolveDataset:
             return {}
 
         angles = np.asarray(self.polar_angle_deg, dtype=np.float32)
-        summed_pressures = np.asarray(
-            [
-                complex_reference_pressure(
-                    self._synthesized_complex_pressures(result)[0],
-                    angles,
-                    0.0,
-                )
-                for result in self.ordered_results()
-            ],
-            dtype=np.complex64,
-        )
+        summed_pressures = complex_reference_pressures(
+            np.asarray([self._synthesized_complex_pressures(result)[0] for result in self.ordered_results()]),
+            angles,
+            0.0,
+        ).astype(np.complex64)
         summed_phase_deg = self._propagation_aligned_phase_deg(summed_pressures, freqs)
 
         return {

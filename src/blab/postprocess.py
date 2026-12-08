@@ -122,11 +122,38 @@ def _fractional_octave_smooth(
     log2_freqs = np.log2(freqs)
     half_band = 1.0 / (2.0 * float(fraction))
 
+    if np.all(np.diff(log2_freqs) > 0.0) and np.isfinite(spl_matrix).all():
+        return _sorted_fractional_octave_smooth(spl_matrix, log2_freqs, half_band)
     smoothed = np.empty_like(spl_matrix)
     for i in range(freqs.size):
         mask = np.abs(log2_freqs - log2_freqs[i]) <= half_band
         smoothed[:, i] = np.mean(spl_matrix[:, mask], axis=1)
     return smoothed
+
+
+def _sorted_fractional_octave_smooth(spl_matrix: np.ndarray, log2_freqs: np.ndarray, half_band: float) -> np.ndarray:
+    """The band mean of :func:`_fractional_octave_smooth` for ascending frequencies, from prefix sums.
+
+    Each band is a contiguous run of columns, so a Measurement's tens of thousands of frequencies take
+    milliseconds instead of a full mask per frequency. The band edges use the same ``<=`` test as the mask.
+    """
+
+    count = log2_freqs.size
+    index = np.arange(count)
+    lower = np.searchsorted(log2_freqs, log2_freqs - half_band, side="left")
+    upper = np.searchsorted(log2_freqs, log2_freqs + half_band, side="right")
+    # searchsorted compares against a rounded edge; widen or narrow by the exact test of the mask.
+    for _ in range(4):
+        grow = (lower > 0) & (np.abs(log2_freqs[np.maximum(lower - 1, 0)] - log2_freqs) <= half_band)
+        shrink = (lower < index) & ~(np.abs(log2_freqs[lower] - log2_freqs) <= half_band)
+        lower = lower - grow + shrink
+        grow = (upper < count) & (np.abs(log2_freqs[np.minimum(upper, count - 1)] - log2_freqs) <= half_band)
+        shrink = (upper > index + 1) & ~(np.abs(log2_freqs[upper - 1] - log2_freqs) <= half_band)
+        upper = upper + grow - shrink
+    prefix = np.zeros((spl_matrix.shape[0], count + 1), dtype=np.float64)
+    np.cumsum(spl_matrix, axis=1, dtype=np.float64, out=prefix[:, 1:])
+    means = (prefix[:, upper] - prefix[:, lower]) / (upper - lower)
+    return means.astype(spl_matrix.dtype, copy=False)
 
 
 def _normalize_plane_to_reference_angle(

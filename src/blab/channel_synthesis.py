@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 from scipy import signal
 
 from blab.config import DEFAULT_CHANNEL_VOLTAGE_V, ChannelConfig, CrossoverConfig
 from blab.phasor import standard_to_solver_phasor
+from blab.row_interpolation import interp_rows
 
 REFERENCE_PRESSURE_PA = 20e-6
 
@@ -46,41 +49,62 @@ def saved_crossover(raw: object, *, crossover_type: str) -> CrossoverConfig:
 def crossover_response(crossover: CrossoverConfig, freq_hz: float) -> complex:
     """Return a crossover coefficient in the solver's ``exp(+i omega t)`` convention."""
 
+    return complex(crossover_responses(crossover, np.asarray([freq_hz], dtype=np.float64))[0])
+
+
+def crossover_responses(crossover: CrossoverConfig, freq_hz: np.ndarray) -> np.ndarray:
+    """Return :func:`crossover_response` at every frequency of ``freq_hz``; the filter is designed once."""
+
+    freq_hz = np.asarray(freq_hz, dtype=np.float64)
     crossover_type = crossover.type.lower()
     if crossover_type == "none":
-        return 1.0 + 0.0j
+        return np.ones(freq_hz.shape, dtype=np.complex128)
 
     filter_name = crossover.filter.lower()
     if filter_name == "linkwitz_riley":
         section_order = crossover.order // 2
-        section = butterworth_response(crossover_type, section_order, crossover.frequency_hz, freq_hz)
+        section = butterworth_responses(crossover_type, section_order, crossover.frequency_hz, freq_hz)
         return section * section
 
-    return butterworth_response(crossover_type, crossover.order, crossover.frequency_hz, freq_hz)
+    return butterworth_responses(crossover_type, crossover.order, crossover.frequency_hz, freq_hz)
 
 
 def butterworth_response(crossover_type: str, order: int, cutoff_hz: float, freq_hz: float) -> complex:
+    return complex(butterworth_responses(crossover_type, order, cutoff_hz, np.asarray([freq_hz], dtype=np.float64))[0])
+
+
+def butterworth_responses(crossover_type: str, order: int, cutoff_hz: float, freq_hz: np.ndarray) -> np.ndarray:
     b, a = signal.butter(
         order,
         2.0 * np.pi * cutoff_hz,
         btype="lowpass" if crossover_type == "lowpass" else "highpass",
         analog=True,
     )
-    _, h = signal.freqs(b, a, worN=[2.0 * np.pi * freq_hz])
-    return complex(standard_to_solver_phasor(h[0]))
+    _, h = signal.freqs(b, a, worN=2.0 * np.pi * np.asarray(freq_hz, dtype=np.float64))
+    return np.asarray(standard_to_solver_phasor(h), dtype=np.complex128)
 
 
 def channel_drive(channel: ChannelConfig, freq_hz: float) -> complex:
     """Return channel DSP in the solver's ``exp(+i omega t)`` convention."""
 
+    return complex(channel_drives(channel, np.asarray([freq_hz], dtype=np.float64))[0])
+
+
+def channel_drives(channel: ChannelConfig, freq_hz: np.ndarray) -> np.ndarray:
+    """Return :func:`channel_drive` at every frequency of ``freq_hz``, designing each crossover once.
+
+    A Measurement holds tens of thousands of frequencies; designing the filters per frequency took minutes.
+    """
+
+    freq_hz = np.asarray(freq_hz, dtype=np.float64)
     omega = 2.0 * np.pi * freq_hz
     level = 10.0 ** (channel.level_db / 20.0)
     delay = np.exp(-1j * omega * (channel.delay_ms / 1000.0))
-    crossover = 1.0 + 0.0j
+    crossover = np.ones(freq_hz.shape, dtype=np.complex128)
     for crossover_config in (channel.hpf, channel.lpf):
         if crossover_config.type.lower() != "none":
-            crossover *= crossover_response(crossover_config, freq_hz)
-    return complex(level * channel.polarity * delay * crossover)
+            crossover = crossover * crossover_responses(crossover_config, freq_hz)
+    return level * channel.polarity * delay * crossover
 
 
 def channel_voltage_gain(channel: ChannelConfig) -> float:
@@ -184,7 +208,9 @@ def synthesize_channel_basis_spl(
     flat_target_enabled: bool = True,
     sphere_pressure: np.ndarray | None = None,
     voltage_channel_names: frozenset[str] = frozenset(),
+    drive: Callable[[ChannelConfig, float], complex] = channel_drive,
 ) -> dict[str, np.ndarray | None]:
+    """``drive`` gives a channel's DSP at ``freq_hz``; a dataset passes its cached :func:`channel_drives`."""
     names = [str(name) for name in np.asarray(channel_names).tolist()]
     channels_by_name = {channel.name: channel for channel in channel_configs}
     horizontal = np.asarray(horizontal_pressure, dtype=np.complex64)
@@ -198,7 +224,7 @@ def synthesize_channel_basis_spl(
     )
     weights = np.asarray(
         [
-            channel_drive(channels_by_name.get(name, ChannelConfig(name=name)), freq_hz)
+            drive(channels_by_name.get(name, ChannelConfig(name=name)), freq_hz)
             * (
                 channel_voltage_gain(channels_by_name.get(name, ChannelConfig(name=name)))
                 if name in voltage_channel_names
@@ -245,6 +271,47 @@ def complex_reference_pressure(
     return _interpolate_complex_reference(values, angles_deg, reference_angle_deg)
 
 
+def complex_reference_pressures(
+    values: np.ndarray,
+    angles_deg: np.ndarray,
+    reference_angle_deg: float,
+) -> np.ndarray:
+    """:func:`complex_reference_pressure` of every row of ``values`` (rows, angle), as complex128.
+
+    The angle bracket is shared by all rows, so a Measurement's tens of thousands of frequencies interpolate at once.
+    """
+
+    angles = np.asarray(angles_deg, dtype=float)
+    complex_values = np.asarray(values, dtype=np.complex64)
+    if angles.ndim != 1 or complex_values.ndim != 2 or angles.size != complex_values.shape[1]:
+        raise ValueError("values must have shape (rows, angle) matching angles_deg.")
+    if angles.size == 0:
+        return np.zeros(complex_values.shape[0], dtype=np.complex128)
+    if angles.size == 1:
+        return complex_values[:, 0].astype(np.complex128)
+
+    reference_wrapped = ((float(reference_angle_deg) + 180.0) % 360.0) - 180.0
+    if _isclose(float(angles[0]), -180.0) and _isclose(float(angles[-1]), 180.0):
+        angles = angles[:-1]
+        complex_values = complex_values[:, :-1]
+    count = angles.size
+    angles_ext = np.concatenate([angles - 360.0, angles, angles + 360.0])
+    # Interpolating the three-fold copy touches only the two columns around the angle: read just those.
+    upper = min(int(np.searchsorted(angles_ext, reference_wrapped, side="right")), angles_ext.size - 1)
+    lower = max(upper - 1, 0)
+    columns = complex_values[:, [lower % count, upper % count]]
+    bracket = angles_ext[lower : upper + 1]
+    real = interp_rows(reference_wrapped, bracket, columns.real)
+    imag = interp_rows(reference_wrapped, bracket, columns.imag)
+    return real + 1j * imag
+
+
+def _isclose(a: float, b: float) -> bool:
+    """``np.isclose`` with its default tolerances, for two floats: called per frequency and channel."""
+
+    return abs(a - b) <= 1e-8 + 1e-5 * abs(b)
+
+
 def _interpolate_complex_reference(
     values: np.ndarray,
     angles_deg: np.ndarray,
@@ -260,7 +327,7 @@ def _interpolate_complex_reference(
         return complex(complex_values[0])
 
     reference_wrapped = ((float(reference_angle_deg) + 180.0) % 360.0) - 180.0
-    if np.isclose(angles[0], -180.0) and np.isclose(angles[-1], 180.0):
+    if _isclose(float(angles[0]), -180.0) and _isclose(float(angles[-1]), 180.0):
         interp_angles = angles[:-1]
         interp_values = complex_values[:-1]
     else:
