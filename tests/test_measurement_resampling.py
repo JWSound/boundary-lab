@@ -247,3 +247,20 @@ def test_an_angle_outside_plus_minus_180_is_refused():
     assert "270" in preview_channel("woofer", files).problem
     with pytest.raises(MeasurementSetError, match="woofer.*270"):
         resample_channels({"woofer": files})
+
+
+DENSE = np.linspace(20.0, 20000.0, 4000)
+
+
+def _delayed_phase_deg(delay_s, offset_deg=0.0):
+    """The wrapped phase of a pure delay, as a measurement program exports it."""
+    return (offset_deg - 360.0 * DENSE * delay_s + 180.0) % 360.0 - 180.0
+
+
+def test_each_channel_carries_the_bulk_delay_of_its_reference_zero_degree_file():
+    woofer = [_file(Plane.HORIZONTAL, a, 90.0, phase_deg=_delayed_phase_deg(0.003), freq_hz=DENSE) for a in (0, 30)]
+    tweeter = [_file(Plane.VERTICAL, 0, 90.0, phase_deg=_delayed_phase_deg(0.0012, 40.0), freq_hz=DENSE)]
+
+    result = resample_channels({"woofer": woofer, "tweeter": tweeter})
+
+    np.testing.assert_allclose(result.bulk_delay_s, [0.003, 0.0012], rtol=0.01)

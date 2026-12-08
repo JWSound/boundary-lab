@@ -34,9 +34,9 @@ ALL_SETTINGS = frozenset(ChannelSetting)
 WHEN = datetime(2026, 11, 25, 9, 15)
 
 
-def _pressure(channel: int, plane: str) -> np.ndarray:
+def _pressure(channel: int, plane: str, freqs=FREQS) -> np.ndarray:
     """A smooth, channel- and plane-specific basis shaped (frequency, angle) in solver phasors."""
-    f = FREQS[:, np.newaxis]
+    f = np.asarray(freqs)[:, np.newaxis]
     theta = np.deg2rad(ANGLES)[np.newaxis, :]
     width = (1.0 + channel) * (1.4 if plane == "vertical" else 1.0)
     level = (0.5 if channel == 0 else 0.3) * (1.0 + 0.2 * np.sin(np.log(f)))
@@ -75,21 +75,27 @@ def _source(channels=CHANNELS) -> SnapshotEntry:
     return SnapshotEntry("Crossover B", EntryKind.SNAPSHOT, WHEN, content)
 
 
-def _frd_files(tmp_path, names=NAMES):
-    """Write each channel's basis as one FRD file per plane and angle (standard audio phase)."""
+def _frd_files(tmp_path, names=NAMES, *, freqs=None, delay_s=None):
+    """Write each channel's basis as one FRD file per plane and angle (standard audio phase).
+
+    ``freqs`` and ``delay_s`` map a channel name to its own frequency points and an extra pure delay.
+    """
     tmp_path.mkdir(parents=True, exist_ok=True)
     files = {}
     for channel, name in enumerate(NAMES):
         if name not in names:
             continue
+        points = (freqs or {}).get(name, FREQS)
+        delay = np.exp(-2j * np.pi * points * (delay_s or {}).get(name, 0.0))
         paths = []
         for plane, token in (("horizontal", "hor"), ("vertical", "ver")):
+            basis = _pressure(channel, plane, points)
             for column, angle in enumerate(ANGLES):
-                pressure = BASIS[plane][:, channel, column]
+                pressure = basis[:, column] * delay
                 phase = np.degrees(np.angle(solver_to_standard_phasor(pressure)))
                 rows = [
                     f"{f:.6f} {spl:.6f} {p:.6f}"
-                    for f, spl, p in zip(FREQS, pressure_to_spl(pressure), phase, strict=True)
+                    for f, spl, p in zip(points, pressure_to_spl(pressure), phase, strict=True)
                 ]
                 path = tmp_path / f"{name} {token} {angle:g}.frd"
                 path.write_text("* measured\n" + "\n".join(rows) + "\n")
@@ -344,3 +350,27 @@ def test_a_measurement_feeds_the_directivity_plots_and_names_what_it_lacks_elsew
         assert feeds_plot(plot_id) and missing_data_message("Garage", plot_id) is None
     assert not feeds_plot("acoustic_impedance")
     assert missing_data_message("Garage", "max_spl") == "Measurement 'Garage' has no maximum SPL data"
+
+
+def test_a_measurement_carries_each_channels_bulk_delay_and_a_solve_none(tmp_path):
+    measured = _measure(tmp_path).results["live_dataset"]
+    solve = _solve(flat_target=False)
+
+    np.testing.assert_allclose([measured.bulk_delay_s(name) for name in NAMES], [0.0, 0.0002], atol=2e-5)
+    assert [solve.bulk_delay_s(name) for name in NAMES] == [0.0, 0.0]
+
+
+def test_group_delay_of_a_measurement_with_several_milliseconds_of_delay_includes_it_without_phase_jumps(tmp_path):
+    # The tweeter's dense files hold 3 ms more delay, resampled onto the woofer's coarser points.
+    files = _frd_files(
+        tmp_path / "files",
+        freqs={"tweeter": np.linspace(FREQS[0], FREQS[-1], 4000)},
+        delay_s={"tweeter": 0.003},
+    )
+    delayed = _project(_measure(tmp_path, files=files))
+    later_tweeter = (CHANNELS[0], replace(CHANNELS[1], delay_ms=CHANNELS[1].delay_ms + 3.0))
+    solve = ResultProjectionService().prepare(_solve(flat_target=False), later_tweeter, _options())
+
+    np.testing.assert_allclose(
+        delayed.group_delay.group_delay_ms, solve.group_delay.group_delay_ms, atol=1e-2, equal_nan=True
+    )

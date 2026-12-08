@@ -235,6 +235,10 @@ class LiveSolveDataset:
         freqs = np.asarray([item.freq_hz for item in ordered], dtype=np.float32)
         return freqs, channel_names, pressures
 
+    def bulk_delay_s(self, channel_name: str) -> float:
+        """The delay (seconds) already in a channel's basis that group delay removes before unwrapping; a solve has none."""
+        return 0.0
+
     def as_group_delay_arrays(
         self,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -248,9 +252,10 @@ class LiveSolveDataset:
             return None
         aligned_pressures = solver_to_standard_phasor(self._propagation_aligned_values(pressures, freqs))
         configs_by_name = {channel.name: channel for channel in self.channel_configs}
-        configured_delay_s = np.asarray(
+        known_delay_s = np.asarray(
             [
                 configs_by_name.get(str(name), ChannelConfig(name=str(name))).delay_ms / 1000.0
+                + self.bulk_delay_s(str(name))
                 for name in channel_names.tolist()
             ],
             dtype=np.float64,
@@ -258,7 +263,7 @@ class LiveSolveDataset:
         channel_group_delay_ms, summed_group_delay_ms = group_delay_from_channel_pressures(
             freqs,
             aligned_pressures,
-            configured_delay_s=configured_delay_s,
+            configured_delay_s=known_delay_s,
         )
         labels = np.concatenate((np.asarray(["Sum"]), channel_names.astype(str)))
         values = np.vstack((summed_group_delay_ms, channel_group_delay_ms)).astype(

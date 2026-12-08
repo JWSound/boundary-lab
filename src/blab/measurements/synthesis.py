@@ -27,11 +27,17 @@ from blab.solvers.base import FrequencyResult
 class MeasurementDataset(LiveSolveDataset):
     """A live dataset synthesized from measured data; ``channel_notes`` lists how each channel's planes were completed.
 
+    ``channel_bulk_delay_s`` holds each channel's bulk delay (seconds), which group delay removes before unwrapping.
+
     Its flat-target switch and reference angle are fixed at construction: channel synthesis updates only the
     channel settings (see :meth:`set_channel_synthesis`).
     """
 
     channel_notes: Mapping[str, tuple[PlaneNote, ...]] = field(default_factory=dict)
+    channel_bulk_delay_s: Mapping[str, float] = field(default_factory=dict)
+
+    def bulk_delay_s(self, channel_name: str) -> float:
+        return float(self.channel_bulk_delay_s.get(channel_name, 0.0))
 
     def copied(self, *, flat_target_enabled: bool | None = None) -> MeasurementDataset:
         """An independent copy (own results mapping), optionally with another flat-target switch."""
@@ -105,6 +111,7 @@ def measurement_dataset(
         polar_observation_distance_m=0.0,
         voltage_channel_names=frozenset(),
         channel_notes={channel.name: channel.notes for channel in measured.channels},
+        channel_bulk_delay_s={channel.name: channel.bulk_delay_s for channel in measured.channels},
     )
     zeros = np.zeros(angles.size, dtype=np.float32)
     for index, freq in enumerate(measured.freq_hz):

@@ -50,6 +50,7 @@ class ChannelPlanes:
     horizontal: np.ndarray
     vertical: np.ndarray
     notes: tuple[PlaneNote, ...]
+    bulk_delay_s: float = 0.0
 
     @property
     def substitutions(self) -> tuple[PlaneNote, ...]:
@@ -68,6 +69,11 @@ class MeasurementSet:
     @property
     def channel_names(self) -> tuple[str, ...]:
         return tuple(channel.name for channel in self.channels)
+
+    @property
+    def bulk_delay_s(self) -> tuple[float, ...]:
+        """Each channel's bulk delay in seconds, in channel order."""
+        return tuple(channel.bulk_delay_s for channel in self.channels)
 
     def pressure(self, plane: Plane) -> np.ndarray:
         """Return one plane for every channel, shaped (frequency, channel, angle) like a solve's channel basis."""
@@ -104,9 +110,14 @@ def resample_channels(files_by_channel: Mapping[str, Sequence[MeasurementFile]])
     for channel in channels:
         if channel.problem is not None:
             raise MeasurementSetError(channel.problem)
-    freq_hz = _frequency_grid(usable)
+    low, high = _shared_range(usable)
+    freq_hz = _frequency_grid(usable, low, high)
     angle_deg = _angle_grid(channels)
-    return MeasurementSet(freq_hz, angle_deg, tuple(channel.resample(freq_hz, angle_deg) for channel in channels))
+    return MeasurementSet(
+        freq_hz,
+        angle_deg,
+        tuple(channel.resample(freq_hz, angle_deg, channel.bulk_delay_s(low, high)) for channel in channels),
+    )
 
 
 @dataclass(frozen=True)
@@ -157,11 +168,34 @@ class _Channel:
             notes.append(PlaneNote(NoteKind.SUBSTITUTED, missing, source=source))
         return cls(name, planes, tuple(notes), problem)
 
-    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray) -> ChannelPlanes:
+    @property
+    def reference(self) -> MeasurementFile:
+        """The 0° file of the horizontal plane if present, else of the vertical plane."""
+        measured = self.planes.get(Plane.HORIZONTAL, self.planes.get(Plane.VERTICAL))
+        return next(file for file in measured.files if file.angle_deg == 0.0)
+
+    def bulk_delay_s(self, low: float, high: float) -> float:
+        """Estimate the delay common to every file from the reference file's phase.
+
+        The negative slope of the unwrapped phase against angular frequency, fitted by least squares over the
+        upper half of ``low``…``high`` on a log scale. It only has to be close: it is removed and added back.
+        """
+        file = self.reference
+        phase_rad = np.unwrap(np.deg2rad(file.phase_deg))
+        omega = 2.0 * math.pi * file.freq_hz
+        upper = (file.freq_hz >= math.sqrt(low * high)) & (file.freq_hz <= high)
+        if np.count_nonzero(upper) < 2:
+            upper = (file.freq_hz >= low) & (file.freq_hz <= high)
+        if np.count_nonzero(upper) < 2:
+            return 0.0
+        slope, _intercept = np.polyfit(omega[upper], phase_rad[upper], 1)
+        return float(-slope)
+
+    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float = 0.0) -> ChannelPlanes:
         values = {plane: measured.resample(freq_hz, angle_deg) for plane, measured in self.planes.items()}
         horizontal = values.get(Plane.HORIZONTAL, values.get(Plane.VERTICAL))
         vertical = values.get(Plane.VERTICAL, horizontal)
-        return ChannelPlanes(self.name, horizontal, vertical, self.notes)
+        return ChannelPlanes(self.name, horizontal, vertical, self.notes, bulk_delay_s)
 
 
 def _measured_plane(measured: list[MeasurementFile], plane: Plane) -> _MeasuredPlane:
@@ -177,15 +211,18 @@ def _measured_plane(measured: list[MeasurementFile], plane: Plane) -> _MeasuredP
     return _MeasuredPlane(plane, tuple(file for _, file in pairs), angles, tuple(notes))
 
 
-def _frequency_grid(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> np.ndarray:
-    """Return the first channel's 0° points (horizontal if present) inside the range every file covers."""
+def _shared_range(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> tuple[float, float]:
+    """Return the lowest and highest frequency every file covers (low > high when they share none)."""
+    files = [file for files in usable.values() for file in files]
+    return max(float(file.freq_hz[0]) for file in files), min(float(file.freq_hz[-1]) for file in files)
+
+
+def _frequency_grid(usable: Mapping[str, tuple[MeasurementFile, ...]], low: float, high: float) -> np.ndarray:
+    """Return the first channel's 0° points (horizontal if present) inside ``low``…``high``."""
     first = next(iter(usable.values()))
     zero = sorted(
         (file for file in first if file.angle_deg == 0.0), key=lambda file: file.plane is not Plane.HORIZONTAL
     )
-    files = [file for files in usable.values() for file in files]
-    low = max(float(file.freq_hz[0]) for file in files)
-    high = min(float(file.freq_hz[-1]) for file in files)
     grid = zero[0].freq_hz[(zero[0].freq_hz >= low) & (zero[0].freq_hz <= high)]
     if grid.size == 0:
         raise MeasurementSetError("The measurement files share no common frequency range.")
