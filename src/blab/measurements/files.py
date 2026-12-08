@@ -66,6 +66,34 @@ def parse_measurement_text(text: str, name: str) -> tuple[np.ndarray, np.ndarray
     Columns are whitespace separated; ``*`` and ``;`` comment lines and blank lines are
     skipped and columns after the phase are ignored.
     """
+    fast = _parse_clean_rows(text)
+    if fast is not None:
+        return fast
+    return _parse_rows_checked(text, name)
+
+
+def _parse_clean_rows(text: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Parse a well-formed file in C; None when a row needs :func:`_parse_rows_checked` to say what is wrong.
+
+    REW exports hold ~65k rows, which the checked line-by-line parse takes tens of milliseconds for.
+    """
+    data_lines = [line for line in text.splitlines() if (stripped := line.lstrip()) and stripped[0] not in "*;"]
+    if not data_lines:
+        return None
+    try:
+        rows = np.loadtxt(data_lines, dtype=np.float64, comments=None, usecols=(0, 1, 2), ndmin=2)
+    except ValueError:
+        return None
+    if rows.shape != (len(data_lines), 3) or not np.isfinite(rows).all():
+        return None
+    order = np.argsort(rows[:, 0], kind="stable")
+    freq = rows[order, 0]
+    if freq[0] <= 0.0 or (np.diff(freq) == 0.0).any():
+        return None
+    return freq, rows[order, 1], rows[order, 2]
+
+
+def _parse_rows_checked(text: str, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rows: dict[float, tuple[float, float]] = {}
     for number, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()

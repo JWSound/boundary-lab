@@ -71,6 +71,13 @@ def test_body_sorts_frequencies_and_ignores_extra_columns():
     np.testing.assert_array_equal(phase, [10.0, 20.0])
 
 
+def test_rows_with_and_without_extra_columns_mix_in_one_file():
+    freq, spl, phase = parse_measurement_text("100 1 10\n300 3 30 0.7 x\n200 2 20 0.9\n", "x.frd")
+    np.testing.assert_array_equal(freq, [100.0, 200.0, 300.0])
+    np.testing.assert_array_equal(spl, [1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(phase, [10.0, 20.0, 30.0])
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [
@@ -81,6 +88,7 @@ def test_body_sorts_frequencies_and_ignores_extra_columns():
         ("100 85 10\n100 86 20\n", "woofer hor 0.frd line 2: .*duplicate frequency 100"),
         ("* only a comment\n\n", "woofer hor 0.frd: no data rows"),
         ("100 nan 10\n", "woofer hor 0.frd line 1: .*finite"),
+        ("100 85 10;x\n", "woofer hor 0.frd line 1: .*not numeric"),
     ],
 )
 def test_malformed_rows_name_the_file_and_line(text, message):
