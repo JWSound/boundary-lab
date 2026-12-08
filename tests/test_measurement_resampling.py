@@ -351,3 +351,13 @@ def test_a_long_time_of_flight_on_a_log_spaced_source_resamples_to_the_analytic_
     for angle in (0.0, 30.0):
         measured = solver_to_standard_phasor(_column(woofer.horizontal, result.angle_deg, angle)) / 20e-6
         np.testing.assert_allclose(measured, _analytic(result.freq_hz, angle, 0.008), rtol=1e-3)
+
+
+@pytest.mark.parametrize("delay_s", [0.008, 0.012])
+def test_a_long_bulk_delay_is_estimated_closely_on_a_source_sparse_at_high_frequencies(delay_s):
+    # At 150 points per octave the raw phase of 8 ms or more aliases near 20 kHz.
+    log_source = np.geomspace(20.0, 20480.0, 1501)
+
+    result = resample_channels({"woofer": [_delayed_file(Plane.HORIZONTAL, 0, delay_s, log_source)]})
+
+    assert result.channels[0].bulk_delay_s == pytest.approx(delay_s, abs=1e-6)

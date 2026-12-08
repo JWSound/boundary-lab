@@ -163,6 +163,10 @@ def _residual_phase_rad(file: MeasurementFile, bulk_delay_s: float) -> np.ndarra
     return np.unwrap(np.deg2rad(file.phase_deg) + _delay_phase_rad(file.freq_hz, bulk_delay_s))
 
 
+_BULK_DELAY_FITS = 8
+_BULK_DELAY_SETTLED_S = 1e-9
+
+
 @dataclass(frozen=True)
 class _Channel:
     name: str
@@ -204,18 +208,24 @@ class _Channel:
         """Estimate the delay common to every file from the reference file's phase.
 
         The negative slope of the unwrapped phase against angular frequency, fitted by least squares over the
-        upper half of ``shared`` on a log scale. It only has to be close: it is removed and added back.
+        upper half of ``shared`` on a log scale. Where the source is too sparse to unwrap the raw phase, the fit
+        falls short, so it is repeated on the residual phase after the estimate so far until it settles. It only
+        has to be close: it is removed and added back.
         """
         file = self.reference
-        phase_rad = _residual_phase_rad(file, 0.0)
-        omega = 2.0 * math.pi * file.freq_hz
         upper = shared.upper_half.contains(file.freq_hz)
         if np.count_nonzero(upper) < 2:
             upper = shared.contains(file.freq_hz)
         if np.count_nonzero(upper) < 2:
             return 0.0
-        slope, _intercept = np.polyfit(omega[upper], phase_rad[upper], 1)
-        return float(-slope)
+        omega = 2.0 * math.pi * file.freq_hz[upper]
+        delay_s = 0.0
+        for _ in range(_BULK_DELAY_FITS):
+            slope, _intercept = np.polyfit(omega, _residual_phase_rad(file, delay_s)[upper], 1)
+            delay_s -= float(slope)
+            if abs(slope) < _BULK_DELAY_SETTLED_S:
+                break
+        return delay_s
 
     def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float) -> ChannelPlanes:
         values = {plane: measured.resample(freq_hz, angle_deg, bulk_delay_s) for plane, measured in self.planes.items()}
