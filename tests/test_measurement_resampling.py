@@ -267,9 +267,9 @@ def test_each_channel_carries_the_bulk_delay_of_its_reference_zero_degree_file()
     np.testing.assert_allclose([channel.bulk_delay_s for channel in result.channels], [0.003, 0.0012], rtol=0.01)
 
 
-def test_a_dense_linear_source_is_resampled_onto_96_points_per_octave_over_the_shared_range():
-    # 20 Hz to 20,480 Hz is exactly ten octaves; the tweeter file narrows nothing.
-    dense = np.linspace(20.0, 20480.0, 30000)
+def test_a_source_denser_everywhere_is_resampled_onto_96_points_per_octave_over_the_shared_range():
+    # 20 Hz to 20,480 Hz is exactly ten octaves at 192 points per octave; the tweeter file narrows nothing.
+    dense = np.geomspace(20.0, 20480.0, 1921)
     files = {
         "woofer": [_file(Plane.HORIZONTAL, a, 85.0, freq_hz=dense) for a in (0, 30)],
         "tweeter": [_file(Plane.HORIZONTAL, 0, 85.0, freq_hz=[10.0, 30000.0])],
@@ -282,9 +282,9 @@ def test_a_dense_linear_source_is_resampled_onto_96_points_per_octave_over_the_s
     np.testing.assert_allclose(np.diff(np.log2(result.freq_hz)), 1.0 / 96.0)
 
 
-def test_a_coarse_source_keeps_its_own_points():
-    # 400 points over ten octaves are fewer than the log grid's 961.
-    coarse = np.linspace(20.0, 20480.0, 400)
+def test_a_source_coarser_everywhere_keeps_its_own_points():
+    # 48 points per octave are coarser than the log grid at every frequency.
+    coarse = np.geomspace(20.0, 20480.0, 481)
 
     result = resample_channels({"woofer": [_file(Plane.HORIZONTAL, 0, 85.0, freq_hz=coarse)]})
 
@@ -319,7 +319,6 @@ def test_delayed_files_resample_to_the_analytic_response_and_keep_the_channels_r
     result = resample_channels(files)
 
     freq = result.freq_hz
-    assert freq.size == 961
     woofer, tweeter = result.channels
     for planes, angle, delay, offset in (
         ((woofer.horizontal, woofer.vertical), 0.0, 0.003, 0.0),
@@ -361,3 +360,20 @@ def test_a_long_bulk_delay_is_estimated_closely_on_a_source_sparse_at_high_frequ
     result = resample_channels({"woofer": [_delayed_file(Plane.HORIZONTAL, 0, delay_s, log_source)]})
 
     assert result.channels[0].bulk_delay_s == pytest.approx(delay_s, abs=1e-6)
+
+
+def test_a_linear_source_from_well_below_20_hz_keeps_its_own_sparse_low_points_and_stays_near_1000():
+    # A REW export's spacing: 48 kHz / 131,072 points. The source is sparser than 96 points per octave below ~51 Hz.
+    step_hz = 48000.0 / 131072.0
+    rew = np.arange(1, 54614) * step_hz  # 0.37 Hz to 20 kHz
+
+    result = resample_channels({"woofer": [_file(Plane.HORIZONTAL, 0, 85.0, freq_hz=rew)]})
+
+    freq = result.freq_hz
+    assert 900 <= freq.size <= 1000
+    assert freq[0] == rew[0] and freq[-1] == rew[-1]
+    sparse = freq[freq < 50.0]
+    assert sparse.size > 100
+    assert np.isin(sparse, rew).all()
+    steps = np.diff(np.log2(freq[freq > 52.0]))
+    np.testing.assert_allclose(steps, 1.0 / 96.0, rtol=1e-3)

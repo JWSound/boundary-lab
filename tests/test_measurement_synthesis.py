@@ -381,8 +381,9 @@ def test_group_delay_of_a_measurement_with_several_milliseconds_of_delay_include
 
 
 def test_a_measurement_from_dense_delayed_files_matches_the_known_solve_on_its_log_grid(tmp_path):
-    # Dense linear exports holding several milliseconds of time of flight, different per channel.
-    dense = np.linspace(FREQS[0], FREQS[-1], 3000)
+    # Dense linear exports, denser than the log grid everywhere, holding several milliseconds of time of flight,
+    # different per channel.
+    dense = np.linspace(FREQS[0], FREQS[-1], 6000)
     delay_s = {"woofer": 0.0025, "tweeter": 0.0032}
     files = _frd_files(tmp_path / "files", freqs=dict.fromkeys(NAMES, dense), delay_s=delay_s)
     measurement = _measure(tmp_path, files=files)

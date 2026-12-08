@@ -256,23 +256,38 @@ def _shared_range(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> _Frequen
 
 
 def _frequency_grid(reference: MeasurementFile, shared: _FrequencyRange) -> np.ndarray:
-    """Return a log grid of :data:`POINTS_PER_OCTAVE` over ``shared``, both ends included.
+    """Return the reference file's points inside ``shared``, thinned to :data:`POINTS_PER_OCTAVE` where denser.
 
-    The reference file's points inside ``shared`` are kept instead when they are no more than the log grid would
-    have, so a coarse source is never interpolated onto in-between points.
+    Never denser than the source: where the reference's spacing is coarser than the log grid, its own points are
+    kept, so a sparse source is never interpolated onto in-between points. Each run of denser spacing is replaced
+    by a log grid between the run's ends; a dense run at either end of ``shared`` reaches that end.
     """
-    own = reference.freq_hz[shared.contains(reference.freq_hz)]
+    own = reference.freq_hz[shared.contains(reference.freq_hz)].astype(np.float64)
     if own.size == 0:
         raise MeasurementSetError("The measurement files share no common frequency range.")
-    return _log_grid(own, shared.low, shared.high)
+    log_step = 2.0 ** (1.0 / POINTS_PER_OCTAVE) - 1.0
+    denser = np.diff(own) < own[:-1] * log_step * (1.0 - 1e-9)
+    pieces: list[np.ndarray] = []
+    start = 0
+    while start < denser.size:
+        stop = start + 1
+        while stop < denser.size and denser[stop] == denser[start]:
+            stop += 1
+        if denser[start]:
+            low = shared.low if start == 0 else own[start]
+            high = shared.high if stop == denser.size else own[stop]
+            run = _log_grid(low, high)
+        else:
+            run = own[start : stop + 1]
+        pieces.append(run[1:] if pieces else run)
+        start = stop
+    return np.concatenate(pieces) if pieces else own
 
 
-def _log_grid(own: np.ndarray, low: float, high: float) -> np.ndarray:
-    """:data:`POINTS_PER_OCTAVE` from ``low`` to ``high``, or ``own`` points when they are no more."""
+def _log_grid(low: float, high: float) -> np.ndarray:
+    """:data:`POINTS_PER_OCTAVE` from ``low`` to ``high``, both included."""
     count = math.ceil(POINTS_PER_OCTAVE * math.log2(high / low) - 1e-9) + 1
-    if own.size <= count:
-        return own.astype(np.float64, copy=True)
-    grid = np.geomspace(low, high, count)
+    grid = np.geomspace(low, high, max(count, 2))
     grid[0], grid[-1] = low, high
     return grid
 
