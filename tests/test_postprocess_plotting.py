@@ -2,11 +2,36 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
+import pytest
 
 matplotlib.use("Agg")
 
 from blab.plotting import VisualizerConfig, generate_plots, load_data
 from blab.postprocess import PrepConfig, prepare_visualization_data, prepare_visualization_data_from_arrays
+
+
+@pytest.mark.parametrize("missing_row", [False, True], ids=["complete", "partial-live-sweep"])
+def test_rectangular_isobar_interpolation_matches_reference(missing_row):
+    from scipy.interpolate import RegularGridInterpolator
+
+    from blab.postprocess import _interpolate_isobar_heatmap
+
+    angles = np.array([-180, -67, 3, 72, 180], dtype=np.float32)
+    freqs = np.array([250, 521, 3456, 8000], dtype=np.float32)
+    data = np.random.default_rng(9).uniform(-50, 0, (len(angles), len(freqs)))
+    if missing_row:
+        data[:, 1] = np.nan
+    a, f, actual = _interpolate_isobar_heatmap(angles, freqs, data, 361, 150, -50)
+    source = np.log10(freqs)
+    log_freqs = np.linspace(source.min(), source.max(), len(f))
+    grid = np.stack(np.meshgrid(a, log_freqs, indexing="ij"), axis=-1)
+    expected = RegularGridInterpolator((angles, source), data)(grid)
+    np.testing.assert_array_equal(a, np.linspace(angles.min(), angles.max(), 361))
+    np.testing.assert_array_equal(f, np.power(10.0, log_freqs))
+    assert actual.dtype == np.float32
+    if missing_row:
+        assert np.isnan(expected).any() and np.isfinite(expected).any()
+    np.testing.assert_allclose(actual, expected, rtol=1e-7, atol=1e-6, equal_nan=True)
 
 
 def _write_raw_solver_npz(path: Path) -> None:
