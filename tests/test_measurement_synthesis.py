@@ -48,14 +48,18 @@ def _pressure(channel: int, plane: str, freqs=FREQS) -> np.ndarray:
 BASIS = {plane: np.stack([_pressure(i, plane) for i in range(2)], axis=1) for plane in ("horizontal", "vertical")}
 
 
-def _solve(*, flat_target: bool) -> LiveSolveDataset:
+def _solve(*, flat_target: bool, freqs=None, channels=CHANNELS) -> LiveSolveDataset:
+    """The known solve, on ``FREQS`` or on other frequency points (the analytic basis evaluated there)."""
+    basis = BASIS
+    if freqs is not None:
+        basis = {plane: np.stack([_pressure(i, plane, freqs) for i in range(2)], axis=1) for plane in BASIS}
     dataset = LiveSolveDataset(
         ANGLES.copy(),
-        channel_configs=CHANNELS,
+        channel_configs=channels,
         flat_target_normalization_enabled=flat_target,
         polar_observation_distance_m=0.0,
     )
-    for index, freq in enumerate(FREQS):
+    for index, freq in enumerate(FREQS if freqs is None else freqs):
         dataset.add(
             FrequencyResult(
                 float(freq),
@@ -63,8 +67,8 @@ def _solve(*, flat_target: bool) -> LiveSolveDataset:
                 np.zeros(ANGLES.size),
                 np.zeros((1, 2)),
                 channel_names=np.asarray(NAMES),
-                horizontal_pressure=BASIS["horizontal"][index],
-                vertical_pressure=BASIS["vertical"][index],
+                horizontal_pressure=basis["horizontal"][index],
+                vertical_pressure=basis["vertical"][index],
             )
         )
     return dataset
@@ -374,3 +378,56 @@ def test_group_delay_of_a_measurement_with_several_milliseconds_of_delay_include
     np.testing.assert_allclose(
         delayed.group_delay.group_delay_ms, solve.group_delay.group_delay_ms, atol=1e-2, equal_nan=True
     )
+
+
+def test_a_measurement_from_dense_delayed_files_matches_the_known_solve_on_its_log_grid(tmp_path):
+    # Dense linear exports holding several milliseconds of time of flight, different per channel.
+    dense = np.linspace(FREQS[0], FREQS[-1], 3000)
+    delay_s = {"woofer": 0.0025, "tweeter": 0.0032}
+    files = _frd_files(tmp_path / "files", freqs=dict.fromkeys(NAMES, dense), delay_s=delay_s)
+    measurement = _measure(tmp_path, files=files)
+    grid = measurement.results["live_dataset"].solved_frequencies.astype(np.float64)
+    later = tuple(replace(channel, delay_ms=channel.delay_ms + 1e3 * delay_s[channel.name]) for channel in CHANNELS)
+    options = replace(_options(), octave_smoothing=24)
+
+    measured = _project(measurement, options)
+    corrected = ResultProjectionService().prepare(_solve(flat_target=True, freqs=grid, channels=later), later, options)
+    uncorrected = ResultProjectionService().prepare(
+        _solve(flat_target=False, freqs=grid, channels=later), later, options
+    )
+
+    assert 500 <= grid.size <= 520
+    np.testing.assert_allclose(np.diff(np.log2(grid)), 1.0 / 96.0, rtol=1e-3)
+    np.testing.assert_allclose(measured.isobar.horizontal_db, corrected.isobar.horizontal_db, atol=0.02)
+    np.testing.assert_allclose(measured.isobar.vertical_db, corrected.isobar.vertical_db, atol=0.02)
+    for field in ("on_axis_db", "listening_window_db", "early_reflections_db", "sound_power_db"):
+        np.testing.assert_allclose(
+            getattr(measured.spinorama_planes, field), getattr(corrected.spinorama_planes, field), atol=0.02
+        )
+    # The channel Sum through the crossover, and each channel.
+    np.testing.assert_allclose(measured.response.horizontal_spl_db, uncorrected.response.horizontal_spl_db, atol=0.02)
+    np.testing.assert_allclose(
+        measured.response.channel_on_axis_spl_db, uncorrected.response.channel_on_axis_spl_db, atol=0.02
+    )
+    np.testing.assert_allclose(measured.response.on_axis_phase_deg, uncorrected.response.on_axis_phase_deg, atol=0.5)
+    np.testing.assert_allclose(
+        measured.group_delay.group_delay_ms, uncorrected.group_delay.group_delay_ms, atol=1e-2, equal_nan=True
+    )
+
+
+def test_a_measurement_from_a_60000_point_source_holds_at_most_about_1000_frequencies(tmp_path):
+    # A REW export's linear points: counted, not timed. 20 Hz to 20 kHz on the log grid is 958 points.
+    freqs = np.linspace(20.0, 20000.0, 60000)
+    path = tmp_path / "woofer hor 0.txt"
+    path.write_text("\n".join(f"{f:.4f} {85.0 + np.sin(f / 500.0):.4f} {-0.36 * f % 360.0 - 180.0:.4f}" for f in freqs))
+
+    content = create_measurement(
+        _source(),
+        ["woofer"],
+        {"woofer": [path]},
+        SnapshotStore(tmp_path / "store"),
+        applied={"woofer": ALL_SETTINGS},
+        flat_target=FlatTarget(False, 0.0),
+    )
+
+    assert content.results["live_dataset"].solved_count <= 1000

@@ -13,6 +13,9 @@ from blab.channel_synthesis import REFERENCE_PRESSURE_PA
 from blab.measurements.files import MeasurementFile, Plane
 from blab.phasor import standard_to_solver_phasor
 
+#: Density of a Measurement's log frequency grid: twice the 1/48-octave resolution 1/24-octave smoothing needs.
+POINTS_PER_OCTAVE = 96
+
 
 class MeasurementSetError(ValueError):
     """The selected files cannot form a Measurement; the message is the reason."""
@@ -129,12 +132,19 @@ class _MeasuredPlane:
     angles_deg: np.ndarray
     notes: tuple[PlaneNote, ...]
 
-    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray) -> np.ndarray:
+    def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float = 0.0) -> np.ndarray:
+        """Interpolate dB and the phase residual after ``bulk_delay_s``; the delay is added back analytically."""
         spl_db = np.stack([np.interp(freq_hz, file.freq_hz, file.spl_db) for file in self.files], axis=1)
-        phase_rad = np.stack(
-            [np.interp(freq_hz, file.freq_hz, np.unwrap(np.deg2rad(file.phase_deg))) for file in self.files], axis=1
+        residual_rad = np.stack(
+            [np.interp(freq_hz, file.freq_hz, _residual_phase_rad(file, bulk_delay_s)) for file in self.files], axis=1
         )
+        phase_rad = residual_rad - (2.0 * math.pi * bulk_delay_s * freq_hz)[:, np.newaxis]
         return _interpolate_angles(self.angles_deg, spl_db, phase_rad, angle_deg)
+
+
+def _residual_phase_rad(file: MeasurementFile, bulk_delay_s: float) -> np.ndarray:
+    """The file's phase with ``bulk_delay_s`` removed, unwrapped on its own frequency points."""
+    return np.unwrap(np.deg2rad(file.phase_deg) + 2.0 * math.pi * bulk_delay_s * file.freq_hz)
 
 
 @dataclass(frozen=True)
@@ -192,7 +202,7 @@ class _Channel:
         return float(-slope)
 
     def resample(self, freq_hz: np.ndarray, angle_deg: np.ndarray, bulk_delay_s: float = 0.0) -> ChannelPlanes:
-        values = {plane: measured.resample(freq_hz, angle_deg) for plane, measured in self.planes.items()}
+        values = {plane: measured.resample(freq_hz, angle_deg, bulk_delay_s) for plane, measured in self.planes.items()}
         horizontal = values.get(Plane.HORIZONTAL, values.get(Plane.VERTICAL))
         vertical = values.get(Plane.VERTICAL, horizontal)
         return ChannelPlanes(self.name, horizontal, vertical, self.notes, bulk_delay_s)
@@ -218,15 +228,35 @@ def _shared_range(usable: Mapping[str, tuple[MeasurementFile, ...]]) -> tuple[fl
 
 
 def _frequency_grid(usable: Mapping[str, tuple[MeasurementFile, ...]], low: float, high: float) -> np.ndarray:
-    """Return the first channel's 0° points (horizontal if present) inside ``low``…``high``."""
+    """Return a log grid of :data:`POINTS_PER_OCTAVE` from ``low`` to ``high``, both included.
+
+    The first channel's 0° points (horizontal if present) inside ``low``…``high`` are kept instead when they are
+    no more than the log grid would have, so a coarse source is never interpolated onto in-between points.
+    """
     first = next(iter(usable.values()))
     zero = sorted(
         (file for file in first if file.angle_deg == 0.0), key=lambda file: file.plane is not Plane.HORIZONTAL
     )
-    grid = zero[0].freq_hz[(zero[0].freq_hz >= low) & (zero[0].freq_hz <= high)]
-    if grid.size == 0:
+    own = zero[0].freq_hz[(zero[0].freq_hz >= low) & (zero[0].freq_hz <= high)]
+    if own.size == 0:
         raise MeasurementSetError("The measurement files share no common frequency range.")
-    return grid.astype(np.float64, copy=True)
+    if low > 0.0:
+        return _log_grid(own, low, high)
+    # A log grid cannot reach 0 Hz: it starts at the first positive point, and 0 Hz is kept in front.
+    positive = own[own > 0.0]
+    if positive.size == 0:
+        return own.astype(np.float64, copy=True)
+    return np.concatenate((own[own <= 0.0].astype(np.float64), _log_grid(positive, float(positive[0]), high)))
+
+
+def _log_grid(own: np.ndarray, low: float, high: float) -> np.ndarray:
+    """:data:`POINTS_PER_OCTAVE` from ``low`` to ``high``, or ``own`` points when they are no more."""
+    count = math.ceil(POINTS_PER_OCTAVE * math.log2(high / low) - 1e-9) + 1
+    if own.size <= count:
+        return own.astype(np.float64, copy=True)
+    grid = np.geomspace(low, high, count)
+    grid[0], grid[-1] = low, high
+    return grid
 
 
 _MAX_GRID_STEP_DEG = 10.0
