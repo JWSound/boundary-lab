@@ -5,11 +5,14 @@ from __future__ import annotations
 import re
 
 import numpy as np
+import pytest
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtTest import QTest
 
+from blab.project.io import read_project_file, write_project_file
 from blab.ui.application_state import OperationPhase
 from blab.ui.main_window.constants import DEFAULT_DOCK_STATE_B64
+from blab.ui.main_window.workflow_view import JsonSaveChoice
 from blab.ui.result_projection import ProjectionOptions, ResultProjectionService
 from blab.ui.snapshots_panel import MAIN_COLUMN, NAME_COLUMN, OVERLAY_COLUMN
 from fake_solve import drop_previous_snapshot, fake_solve, open_project
@@ -199,6 +202,70 @@ def test_saving_without_results_keeps_the_snapshots_and_drops_latest(main_window
     # The plots show Main, which is the remaining Snapshot.
     assert main_window.solve_session.solved_system.run_id == keeper.content.results["solved_system"].run_id
     assert not main_window.project_workflow.has_unsaved_project_changes()
+
+
+def _json_project_with_a_snapshot(main_window, monkeypatch, tmp_path, choice):
+    path = tmp_path / "design.blab.json"
+    write_project_file(path, main_window.project_workflow.project_payload())
+    open_project(main_window, path)
+    fake_solve(main_window)
+    panel = main_window.snapshots_panel
+    panel.copy_button.click()
+    panel.item_for(panel.current_entry().id).setText(NAME_COLUMN, "Keeper")
+    asked = []
+    monkeypatch.setattr(main_window, "ask_save_json_without_snapshots", lambda count: asked.append(count) or choice)
+    return path, asked
+
+
+def test_a_snapshot_in_a_json_project_is_unsaved_and_save_offers_a_package(main_window, monkeypatch, tmp_path) -> None:
+    path, asked = _json_project_with_a_snapshot(main_window, monkeypatch, tmp_path, JsonSaveChoice.PACKAGE)
+    workflow = main_window.project_workflow
+    assert workflow.has_unsaved_project_changes()
+    package = tmp_path / "design.blab"
+    offered = []
+    monkeypatch.setattr(main_window, "choose_project_save", lambda name, *args: offered.append(name) or (package, True))
+
+    assert workflow.save_project()
+
+    assert asked == [1] and offered == ["design.blab"]
+    assert main_window.project_session.path == package
+    _reopen(main_window, package)
+    assert "Keeper" in main_window.snapshots_panel.row_names()
+
+
+def test_saving_a_json_project_anyway_drops_its_snapshots_and_counts_as_saved(
+    main_window, monkeypatch, tmp_path
+) -> None:
+    path, asked = _json_project_with_a_snapshot(main_window, monkeypatch, tmp_path, JsonSaveChoice.JSON)
+    workflow = main_window.project_workflow
+
+    assert workflow.save_project()
+
+    assert asked == [1]
+    assert main_window.project_session.path == path
+    assert not workflow.has_unsaved_project_changes()
+    assert read_project_file(path)
+
+
+def test_cancelling_the_json_warning_saves_nothing(main_window, monkeypatch, tmp_path) -> None:
+    path, asked = _json_project_with_a_snapshot(main_window, monkeypatch, tmp_path, JsonSaveChoice.CANCEL)
+    before = path.read_bytes()
+    workflow = main_window.project_workflow
+
+    assert not workflow.save_project()
+
+    assert asked == [1] and path.read_bytes() == before
+    assert workflow.has_unsaved_project_changes()
+
+
+def test_a_json_project_with_only_latest_saves_without_a_warning(main_window, monkeypatch, tmp_path) -> None:
+    path = tmp_path / "design.blab.json"
+    write_project_file(path, main_window.project_workflow.project_payload())
+    open_project(main_window, path)
+    fake_solve(main_window)
+    monkeypatch.setattr(main_window, "ask_save_json_without_snapshots", lambda count: pytest.fail("warned"))
+    assert not main_window.project_workflow.has_unsaved_project_changes()
+    assert main_window.project_workflow.save_project()
 
 
 def test_new_snapshots_are_full_by_default_and_the_choice_is_saved(main_window, monkeypatch, tmp_path) -> None:
