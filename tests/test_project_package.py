@@ -10,6 +10,7 @@ from blab.project.package import read_package, write_package
 from blab.solve_results.model import SolvedSystem, SolveProvenance
 from blab.solvers.base import FrequencyResult
 from blab.ui.main_window.solve_session import SolveSession
+from fake_solve import fake_solve
 
 
 def test_portable_project_and_resynthesis_roundtrip(tmp_path):
@@ -60,20 +61,8 @@ def test_portable_project_and_resynthesis_roundtrip(tmp_path):
 def test_save_as_and_open_restore_desktop_results(main_window, monkeypatch, tmp_path):
     workflow = main_window.project_workflow
     path = tmp_path / "sample.blab"
-    live = LiveSolveDataset(np.array([0.0, 90.0]), channel_configs=(ChannelConfig("main"),))
-    pressure = np.array([[1 + 2j, 3 - 1j]], dtype=np.complex64)
-    live.add(
-        FrequencyResult(
-            100.0,
-            np.zeros(2),
-            np.zeros(2),
-            np.zeros((1, 2)),
-            channel_names=np.array(["main"]),
-            horizontal_pressure=pressure,
-            vertical_pressure=pressure,
-        )
-    )
-    main_window.solve_session.live_dataset = live
+    fake_solve(main_window)
+    pressure = main_window.solve_session.live_dataset.results[100.0].horizontal_pressure.copy()
     monkeypatch.setattr(main_window, "choose_project_save", lambda *args: (path, True))
     assert workflow.save_project_as()
     workflow.new_project()

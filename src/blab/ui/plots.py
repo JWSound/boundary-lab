@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -13,9 +14,9 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.ticker import LogLocator, MultipleLocator
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMenu
+from PySide6.QtWidgets import QComboBox, QMenu, QWidget
 
 from blab.plot_style import (
     AUDIO_AXIS_LABELS,
@@ -26,6 +27,7 @@ from blab.plot_style import (
     MINOR_GRID_LINE_ALPHA,
     PLOT_TICK_SIZE,
     PLOT_TITLE_PAD,
+    SECONDARY_LINE_WIDTH,
     apply_audio_frequency_axis,
     apply_compact_plot_text,
 )
@@ -40,6 +42,7 @@ from blab.plot_style import (
 )
 from blab.plotting import VisualizerConfig
 from blab.spinorama import SpinoramaCurves, compute_spinorama_from_planes
+from blab.ui.plot_overlays import OverlayCurve, OverlayDrawingMixin, OverlaySeries
 
 ISOBAR_COLORBAR_MIN_TICK_STEP_DB = 3.0
 LIVE_ISOBAR_ANGLE_SAMPLES = 180
@@ -186,10 +189,24 @@ def _grid_bracket(values: np.ndarray, target: float) -> tuple[int, int, float]:
     return left, right, float(np.clip(fraction, 0.0, 1.0))
 
 
+@dataclass(frozen=True)
+class _HoldState:
+    """A right-click hold: the entry shown in place of the plot's own, and the plot state to restore.
+
+    ``shown`` turns true once the held entry is drawn; from then on updates go to ``restore_plot``.
+    """
+
+    entry: str
+    restore_plot: Any | None
+    shown: bool = False
+
+
 class InteractivePlotCanvas(FigureCanvas):
-    """Shared mouse lifecycle for plot crosshairs and solve comparisons."""
+    """Shared mouse lifecycle for plot crosshairs and the right-click hold on Overlay 1."""
 
     trace_visibility_changed = Signal()
+    #: The plot's title as shown: "<plot> – <entry>" while it shows an entry other than Main.
+    displayed_title_changed = Signal(str)
 
     def is_series_visible(self, label: str) -> bool:
         """Return the trace-menu selection, including traces not rendered yet."""
@@ -202,25 +219,89 @@ class InteractivePlotCanvas(FigureCanvas):
     def _set_plot_title(self, title: str, **kwargs) -> None:
         self.axes.set_title(title, **kwargs)
         self.axes.title.set_visible(False)
+        if title != self._displayed_title:
+            self._displayed_title = title
+            self.displayed_title_changed.emit(title)
+
+    @property
+    def display_title(self) -> str:
+        """The title shown for the plot (dock label and PNG export)."""
+        return self.title
 
     def __init__(self, figure: Figure, title: str) -> None:
         self.title = title
         self._manual_axis_limits: PlotAxisLimits | None = None
         self._automatic_axis_limits_snapshot: PlotAxisLimits | None = None
         self._layout_profile: PlotLayoutProfile | None = None
-        self._comparison_plot: Any | None = None
-        self._comparison_restore_plot: Any | None = None
-        self._comparison_active = False
+        self._hold: _HoldState | None = None
+        self._displayed_title = title
         self._crosshair_visible = False
         self._crosshair_dragging = False
         self._crosshair_background = None
         self._empty_plot_pending = False
         self._redraw_on_show = False
+        self._empty_message: str | None = None
+        self._notice: str | None = None
+        self._text_artists: tuple[Any, ...] = ()
         super().__init__(figure)
         self._connect_interaction_events()
 
+    @property
+    def empty_message(self) -> str | None:
+        """Why the plot shows no Main data (centred over the plot), until data is drawn again."""
+        return self._empty_message
+
+    @property
+    def notice(self) -> str | None:
+        """A note shown in the plot's corner beside its data, until replaced."""
+        return self._notice
+
+    def set_notice(self, notice: str | None) -> None:
+        if notice == self._notice:
+            return
+        self._notice = notice
+        self.draw_idle()
+
+    def _sync_text_artists(self) -> None:
+        """(Re)add the empty message and notice: clearing the axes for a redraw removes every text."""
+        for artist in self._text_artists:
+            if artist.axes is not None and artist in artist.axes.texts:
+                artist.remove()
+        artists = []
+        if self._empty_message is not None and self._hold is None:
+            artists.append(
+                self.axes.text(
+                    0.5,
+                    0.5,
+                    self._empty_message,
+                    transform=self.axes.transAxes,
+                    ha="center",
+                    va="center",
+                    wrap=True,
+                    color="#606060",
+                    zorder=10,
+                )
+            )
+        if self._notice is not None:
+            artists.append(
+                self.axes.text(
+                    0.01,
+                    0.01,
+                    self._notice,
+                    transform=self.axes.transAxes,
+                    ha="left",
+                    va="bottom",
+                    fontsize="small",
+                    color="#606060",
+                    zorder=10,
+                )
+            )
+        self._text_artists = tuple(artists)
+
     def clear_for_solve(self) -> None:
         """Discard current data now, rebuilding hidden axes only when needed."""
+        self._empty_message = None
+        self._notice = None
         self._crosshair_visible = False
         self._crosshair_dragging = False
         if self._is_render_visible():
@@ -229,6 +310,19 @@ class InteractivePlotCanvas(FigureCanvas):
             self._reset_plot_data()
             self._empty_plot_pending = True
             self._redraw_on_show = True
+
+    def show_empty(self, *, only_if_drawn: bool = False, message: str | None = None) -> None:
+        """Draw the plot without data; ``only_if_drawn`` skips a plot that shows no curves already.
+
+        A ``message`` says why the plot is empty; it stays until data is drawn (Overlays stay drawn under it).
+        """
+        if only_if_drawn and message is None and getattr(self, "_plot_state", None) is None:
+            if self._empty_message is not None:
+                self._empty_message = None
+                self.draw_idle()
+            return
+        self._empty_message = message
+        self._draw_empty()
 
     def _reset_plot_data(self) -> None:
         """Clear subclass data and interactions without rebuilding its axes."""
@@ -259,12 +353,14 @@ class InteractivePlotCanvas(FigureCanvas):
 
     def draw(self, *args, **kwargs):
         self._ensure_empty_plot()
+        self._sync_text_artists()
         self._redraw_on_show = False
         return super().draw(*args, **kwargs)
 
     def print_figure(self, *args, **kwargs):
         # Figure.savefig routes through this method, even for hidden canvases.
         self._ensure_empty_plot()
+        self._sync_text_artists()
         title = self.axes.title
         was_visible = title.get_visible()
         title.set_visible(True)
@@ -362,8 +458,8 @@ class InteractivePlotCanvas(FigureCanvas):
         self.mpl_connect("button_release_event", self._on_crosshair_button_release)
         self.mpl_connect("motion_notify_event", self._on_crosshair_motion)
         self.mpl_connect("draw_event", self._on_crosshair_draw)
-        self.mpl_connect("button_press_event", self._on_comparison_button_press)
-        self.mpl_connect("button_release_event", self._on_comparison_button_release)
+        self.mpl_connect("button_press_event", self._on_hold_button_press)
+        self.mpl_connect("button_release_event", self._on_hold_button_release)
         self.mpl_connect("figure_leave_event", self._on_figure_leave)
 
     def _interactive_axes(self) -> tuple[object, ...]:
@@ -372,26 +468,27 @@ class InteractivePlotCanvas(FigureCanvas):
     def _event_is_in_plot(self, event) -> bool:
         return any(event.inaxes is axes for axes in self._interactive_axes())
 
-    def _set_comparison_plot_state(self, state: Any) -> None:
-        self._comparison_plot = state
-        self.setToolTip("Hold the right mouse button over the plot to view the previous completed solve.")
+    def _hold_target(self) -> tuple[str, Any] | None:
+        """The entry name and plot state a right-click hold shows in place of Main, if any."""
+        return None
 
-    def clear_comparison_plot(self) -> None:
-        self._end_comparison()
-        self._comparison_plot = None
-        self._comparison_restore_plot = None
-        self.setToolTip("")
+    @property
+    def is_holding(self) -> bool:
+        """Whether a right-click hold is drawing another entry in place of the plot's own."""
+        return self._hold is not None
 
     def _defer_current_plot_state(self, state: Any) -> bool:
         self._ensure_empty_plot()
-        if not self._comparison_active:
+        if self._hold is None:
+            # New data for the plot itself (not a right-click hold drawing Overlay 1 in its place).
+            self._empty_message = None
+        if self._hold is None or not self._hold.shown:
             return False
-        self._comparison_restore_plot = state
+        self._hold = replace(self._hold, restore_plot=state)
         return True
 
-    def _reset_comparison_interaction(self) -> None:
-        self._comparison_restore_plot = None
-        self._comparison_active = False
+    def _reset_hold(self) -> None:
+        self._hold = None
 
     def _current_plot_state(self) -> Any | None:
         raise NotImplementedError
@@ -399,41 +496,41 @@ class InteractivePlotCanvas(FigureCanvas):
     def _apply_plot_state(self, state: Any) -> None:
         raise NotImplementedError
 
-    def _on_comparison_button_press(self, event) -> None:
-        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT:
+    def _on_hold_button_press(self, event) -> None:
+        if not self._event_is_in_plot(event) or event.button != MouseButton.RIGHT or self._hold is not None:
             return
-        if self._comparison_active or self._comparison_plot is None:
+        target = self._hold_target()
+        if target is None:
             return
-        current_plot = self._current_plot_state()
-        if current_plot is None:
-            return
-        self._comparison_restore_plot = current_plot
-        self._apply_plot_state(self._comparison_plot)
-        self._comparison_active = True
-        self._set_plot_title(f"{self.title} - Previous Solve", pad=PLOT_TITLE_PAD)
+        entry_name, state = target
+        self._hold = _HoldState(entry_name, self._current_plot_state())
+        self._apply_plot_state(state)
+        self._hold = replace(self._hold, shown=True)
+        self._set_plot_title(f"{self.title} – {entry_name}", pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
 
-    def _on_comparison_button_release(self, event) -> None:
+    def _on_hold_button_release(self, event) -> None:
         if event.button == MouseButton.RIGHT:
-            self._end_comparison()
+            self._end_hold()
 
-    def _end_comparison(self) -> None:
-        if not self._comparison_active:
+    def _end_hold(self) -> None:
+        if self._hold is None or not self._hold.shown:
             return
-        restore_plot = self._comparison_restore_plot
-        self._comparison_restore_plot = None
-        self._comparison_active = False
-        if restore_plot is not None:
+        restore_plot = self._hold.restore_plot
+        self._reset_hold()
+        if restore_plot is None:
+            self._draw_empty()
+        else:
             self._apply_plot_state(restore_plot)
-        self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)
+        self._set_plot_title(self.display_title, pad=PLOT_TITLE_PAD)
         self._invalidate_crosshair_background()
         self.draw_idle()
 
     def _on_figure_leave(self, event) -> None:
         del event
         self._crosshair_dragging = False
-        self._end_comparison()
+        self._end_hold()
 
     def _on_crosshair_button_press(self, event) -> None:
         if not self._event_is_in_plot(event) or event.button != MouseButton.LEFT:
@@ -508,7 +605,20 @@ class InteractivePlotCanvas(FigureCanvas):
         raise NotImplementedError
 
 
+#: Mouse wheel angle of one notch, in eighths of a degree.
+WHEEL_NOTCH = 120
+
+
 class IsobarCanvas(InteractivePlotCanvas):
+    """Isobar plot of one chosen entry (Main or an Overlay) with captured contours labelled by entry.
+
+    ``set_entries`` lists Main first, then the Overlays; the selector in the top-left corner and the
+    mouse wheel over the plot panel choose the entry shown. ``entry_selected`` is emitted only for a
+    user's choice; the owner then redraws the plot with that entry's data.
+    """
+
+    entry_selected = Signal()
+
     def __init__(
         self,
         title: str,
@@ -563,8 +673,123 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._crosshair_freq_label = None
         self._crosshair_angle_label = None
         self._crosshair_db_label = None
+        self._contour_label = None
+        self._captured_contours_entry: str | None = None
+        self._entries: tuple[tuple[str, str], ...] = ()
+        self._hold_source: Callable[[], tuple[str, Any] | None] | None = None
+        self._updating_entries = False
+        self._entry_wheel_delta = 0
+        self._entry_wheel_panels: list[QWidget] = []
+        self.entry_selector = QComboBox(self)
+        self.entry_selector.setObjectName("isobarEntrySelector")
+        self.entry_selector.setToolTip(
+            "Entry shown in this Isobar plot; the mouse wheel over the plot steps through it"
+        )
+        self.entry_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.entry_selector.move(4, 2)
+        self.entry_selector.hide()
+        self.entry_selector.installEventFilter(self)
+        self.entry_selector.currentIndexChanged.connect(self._on_entry_index_changed)
         self.set_layout_profile(profile)
         self._draw_empty()
+
+    def set_entries(self, entries) -> None:
+        """List ``(entry id, name)`` pairs, Main first; keep the selection while its entry is listed.
+
+        The dropdown shows whenever an entry is listed (Main alone too) and hides for an empty list.
+        """
+        entries = tuple((str(entry_id), str(name)) for entry_id, name in entries)
+        if entries == self._entries:
+            return
+        previous = self.selected_entry_id
+        ids = [entry_id for entry_id, _name in entries]
+        self._entries = entries
+        self._updating_entries = True
+        try:
+            self.entry_selector.clear()
+            self.entry_selector.addItems([name for _entry_id, name in entries])
+            self.entry_selector.setCurrentIndex(ids.index(previous) if previous in ids else (0 if entries else -1))
+        finally:
+            self._updating_entries = False
+        self.entry_selector.setVisible(bool(entries))
+        self.entry_selector.adjustSize()
+        self._apply_display_title()
+
+    def set_hold_source(self, source: Callable[[], tuple[str, Any] | None] | None) -> None:
+        """``source()`` gives the entry name and plot state a right-click hold shows (Overlay 1), or ``None``.
+
+        It is asked on each press, so an expensive projection is made only when the hold is used.
+        """
+        self._hold_source = source
+
+    def _hold_target(self) -> tuple[str, Any] | None:
+        return None if self._hold_source is None else self._hold_source()
+
+    @property
+    def selected_entry_id(self) -> str | None:
+        index = self.entry_selector.currentIndex()
+        return self._entries[index][0] if 0 <= index < len(self._entries) else None
+
+    @property
+    def selected_entry_name(self) -> str | None:
+        index = self.entry_selector.currentIndex()
+        return self._entries[index][1] if 0 <= index < len(self._entries) else None
+
+    @property
+    def display_title(self) -> str:
+        """``"<plot> – <entry>"`` while an Overlay is shown, else the plot title."""
+        if self.entry_selector.currentIndex() > 0:
+            return f"{self.title} – {self.selected_entry_name}"
+        return self.title
+
+    def step_entry(self, steps: int) -> None:
+        """Move the selection ``steps`` entries down the list (negative: up), stopping at both ends."""
+        count = self.entry_selector.count()
+        if count == 0:
+            return
+        current = self.entry_selector.currentIndex()
+        target = min(max(current + int(steps), 0), count - 1)
+        if target != current:
+            self.entry_selector.setCurrentIndex(target)
+
+    def install_entry_wheel(self, panel: QWidget) -> None:
+        """Let the mouse wheel anywhere over ``panel`` (the plot's panel) step through the entries."""
+        panel.installEventFilter(self)
+        self._entry_wheel_panels.append(panel)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.Wheel and (
+            watched is self.entry_selector or any(watched is panel for panel in self._entry_wheel_panels)
+        ):
+            self._step_entry_by_wheel(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
+        # The wheel chooses the entry; Isobar plots have no wheel zoom.
+        self._step_entry_by_wheel(event)
+
+    def _step_entry_by_wheel(self, event) -> None:
+        event.accept()
+        self._entry_wheel_delta += event.angleDelta().y()
+        notches = int(self._entry_wheel_delta / WHEEL_NOTCH)
+        if notches == 0:
+            return
+        self._entry_wheel_delta -= notches * WHEEL_NOTCH
+        # Scrolling down (negative delta) moves down the list.
+        self.step_entry(-notches)
+
+    def _on_entry_index_changed(self, _index: int) -> None:
+        if self._updating_entries:
+            return
+        self._apply_display_title()
+        self.entry_selected.emit()
+
+    def _apply_display_title(self) -> None:
+        title = self.display_title
+        if self.axes.get_title() != title:
+            self._set_plot_title(title, pad=PLOT_TITLE_PAD)
+            self.draw_idle()
 
     def set_channel_names(self, labels: tuple[str, ...]) -> None:
         if labels == self._series_labels:
@@ -593,7 +818,7 @@ class IsobarCanvas(InteractivePlotCanvas):
 
     def _configure_axes(self) -> None:
         self._apply_layout_profile()
-        self._set_plot_title(self.title, pad=PLOT_TITLE_PAD)
+        self._set_plot_title(self.display_title, pad=PLOT_TITLE_PAD)
         self.axes.set_xlabel("Frequency (Hz)")
         self.axes.set_ylabel("Angle (deg)")
         if self._x_axis_mode == "log_image":
@@ -621,13 +846,14 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._image_artist = None
         self._line_artist = None
         self._contour_artist = None
+        self._contour_label = None
         self._crosshair_vline = None
         self._crosshair_hline = None
         self._crosshair_freq_label = None
         self._crosshair_angle_label = None
         self._crosshair_db_label = None
         self._crosshair_background = None
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._mesh_freqs_hz = None
         self._mesh_angles_deg = None
         self._mesh_values_db = None
@@ -646,29 +872,6 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._redraw_captured_contours()
         self._redraw_crosshair()
         self.draw_idle()
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        values_db: np.ndarray,
-        clip_min_db: float,
-        clip_max_db: float,
-        *,
-        shading: str = FINAL_ISOBAR_SHADING,
-        contour_step_db: float = 3.0,
-    ) -> None:
-        self._set_comparison_plot_state(
-            (
-                np.asarray(freqs_hz, dtype=np.float32).copy(),
-                np.asarray(angles_deg, dtype=np.float32).copy(),
-                np.asarray(values_db, dtype=np.float32).copy(),
-                float(clip_min_db),
-                float(clip_max_db),
-                str(shading or FINAL_ISOBAR_SHADING),
-                max(0.0, float(contour_step_db)),
-            )
-        )
 
     def _current_plot_state(
         self,
@@ -928,6 +1131,12 @@ class IsobarCanvas(InteractivePlotCanvas):
         self._apply_layout()
 
     def _remove_contour_artist(self) -> None:
+        if self._contour_label is not None:
+            try:
+                self._contour_label.remove()
+            except (NotImplementedError, ValueError):
+                pass
+            self._contour_label = None
         if self._contour_artist is None:
             return
         try:
@@ -985,6 +1194,19 @@ class IsobarCanvas(InteractivePlotCanvas):
             alpha=0.85,
             zorder=5,
         )
+        if self._captured_contours_entry:
+            self._contour_label = self.axes.text(
+                0.99,
+                0.02,
+                f"Contours: {self._captured_contours_entry}",
+                transform=self.axes.transAxes,
+                ha="right",
+                va="bottom",
+                color="white",
+                fontsize=8,
+                zorder=6,
+                bbox={"facecolor": "black", "alpha": 0.45, "edgecolor": "none", "pad": 2.0},
+            )
 
     def capture_contours(self) -> bool:
         if (
@@ -1009,6 +1231,7 @@ class IsobarCanvas(InteractivePlotCanvas):
             self._mesh_values_db.copy(),
             levels.copy(),
         )
+        self._captured_contours_entry = self.selected_entry_name
         self._redraw_captured_contours()
         self._invalidate_crosshair_background()
         self.draw_idle()
@@ -1016,6 +1239,7 @@ class IsobarCanvas(InteractivePlotCanvas):
 
     def clear_contours(self) -> None:
         self._captured_contours = None
+        self._captured_contours_entry = None
         self._remove_contour_artist()
         self._invalidate_crosshair_background()
         self.draw_idle()
@@ -1262,7 +1486,7 @@ class IsobarCanvas(InteractivePlotCanvas):
         self.draw_idle()
 
 
-class RawCoordinatePlotCanvas(InteractivePlotCanvas):
+class RawCoordinatePlotCanvas(OverlayDrawingMixin, InteractivePlotCanvas):
     """Shared raw-coordinate crosshair overlay for Cartesian line plots."""
 
     def __init__(self, figure: Figure, title: str, *, secondary_axes=None) -> None:
@@ -1476,7 +1700,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ()
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
 
     def _draw_empty(self) -> None:
@@ -1484,20 +1708,12 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_y_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        radiator_names: np.ndarray,
-        impedance_real: np.ndarray,
-        impedance_imag: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(
-            self._normalized_plot_state(freqs_hz, radiator_names, impedance_real, impedance_imag)
-        )
 
     def _normalized_plot_state(
         self,
@@ -1550,7 +1766,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
             self._lines = []
             for name in series_labels:
                 (real_line,) = self.axes.plot([], [], linewidth=1.5, label=f"{name} Z real")
-                (imag_line,) = self.axes.plot([], [], linewidth=1.5, linestyle="--", label=f"{name} Z imag")
+                (imag_line,) = self.axes.plot([], [], linewidth=SECONDARY_LINE_WIDTH, label=f"{name} Z imag")
                 self._lines.extend((real_line, imag_line))
             self._series_labels = series_labels
             for label in series_labels:
@@ -1560,6 +1776,7 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         for index in range(impedance_real.shape[0]):
             self._lines[index * 2].set_data(freqs_hz, impedance_real[index])
             self._lines[index * 2 + 1].set_data(freqs_hz, impedance_imag[index])
+        self._redraw_overlays()
         self._apply_series_visibility()
         self._update_y_limits()
         self._apply_manual_axis_limits()
@@ -1590,6 +1807,20 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz, radiator_names, impedance_real, impedance_imag = state
+        main_lines = {line.get_label(): line for line in self._lines}
+        curves = []
+        for index in range(impedance_real.shape[0]):
+            name = str(radiator_names[index]) if index < radiator_names.size else f"Radiator {index + 1}"
+            for part, values, width in (
+                ("Z real", impedance_real[index], 1.5),
+                ("Z imag", impedance_imag[index], SECONDARY_LINE_WIDTH),
+            ):
+                label = f"{name} {part}"
+                curves.append(OverlaySeries(name, label, freqs_hz, values, self.axes, width, main_lines.get(label)))
+        return curves
+
     def _apply_series_visibility(self) -> None:
         visible_lines = []
         for index, label in enumerate(self._series_labels):
@@ -1599,18 +1830,16 @@ class ImpedanceCanvas(RawCoordinatePlotCanvas):
                 line.set_visible(visible)
                 if visible:
                     visible_lines.append(line)
+        self._apply_overlay_visibility()
         legend = self.axes.get_legend()
         if legend is not None:
             legend.remove()
-        if visible_lines:
-            self.axes.legend(
-                visible_lines,
-                [line.get_label() for line in visible_lines],
-                loc="best",
-            )
+        handles, labels = self._legend_with_overlays(visible_lines)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_y_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for line in self._lines:
             if not line.get_visible():
                 continue
@@ -1691,7 +1920,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._phase_available = False
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
         self.show_phase_action.setEnabled(False)
 
@@ -1701,6 +1930,9 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.phase_axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_magnitude_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -1710,28 +1942,6 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} deg"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        horizontal_spl_db: np.ndarray,
-        channel_names: np.ndarray | None = None,
-        channel_on_axis_spl_db: np.ndarray | None = None,
-        on_axis_phase_deg: np.ndarray | None = None,
-        channel_on_axis_phase_deg: np.ndarray | None = None,
-    ) -> None:
-        self._set_comparison_plot_state(
-            self._normalized_plot_state(
-                freqs_hz,
-                angles_deg,
-                horizontal_spl_db,
-                channel_names,
-                channel_on_axis_spl_db,
-                on_axis_phase_deg,
-                channel_on_axis_phase_deg,
-            )
-        )
 
     def _normalized_plot_state(
         self,
@@ -1830,33 +2040,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._plot_state = state
         self._invalidate_crosshair_background()
         if freqs_hz.size:
-            on_axis = np.asarray(
-                [
-                    np.interp(
-                        0.0,
-                        angles_deg.astype(float),
-                        row.astype(float),
-                    )
-                    for row in horizontal_spl_db
-                ],
-                dtype=float,
-            )
-            series: list[tuple[str, np.ndarray]] = [("Sum", on_axis)]
-            phase_series: dict[str, np.ndarray] = {}
-            if on_axis_phase_deg is not None and np.asarray(on_axis_phase_deg).shape == freqs_hz.shape:
-                phase_series["Sum"] = np.asarray(on_axis_phase_deg, dtype=float)
-            if channel_names is not None and channel_on_axis_spl_db is not None:
-                names = np.asarray(channel_names)
-                channel_curves = np.asarray(channel_on_axis_spl_db, dtype=float)
-                for index, name in enumerate(names):
-                    if index >= channel_curves.shape[0]:
-                        continue
-                    label = str(name)
-                    series.append((label, channel_curves[index]))
-                    if channel_on_axis_phase_deg is not None and index < np.asarray(channel_on_axis_phase_deg).shape[0]:
-                        phase = np.asarray(channel_on_axis_phase_deg[index], dtype=float)
-                        if phase.shape == freqs_hz.shape:
-                            phase_series[label] = phase
+            series, phase_series = _on_axis_series(state)
             labels = tuple(name for name, _values in series)
             if labels != self._series_labels:
                 for line in (*self._magnitude_lines.values(), *self._phase_lines.values()):
@@ -1876,8 +2060,7 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
                     self._phase_lines[label] = self.phase_axes.plot(
                         [],
                         [],
-                        linewidth=1.2,
-                        linestyle=":",
+                        linewidth=SECONDARY_LINE_WIDTH,
                         color=color,
                     )[0]
                     self._series_visibility.setdefault(label, True)
@@ -1895,9 +2078,9 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
 
             self._phase_available = bool(phase_series)
             self.show_phase_action.setEnabled(self._phase_available)
-            self._apply_series_visibility()
-            self._update_magnitude_limits()
-
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_magnitude_limits()
         self._apply_manual_axis_limits()
         apply_compact_plot_text(self.axes)
         apply_compact_plot_text(self.phase_axes)
@@ -1940,6 +2123,41 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz = state[0]
+        series, phase_series = _on_axis_series(state)
+        curves = []
+        for label, values in series:
+            curves.append(
+                OverlaySeries(
+                    label,
+                    label,
+                    freqs_hz,
+                    values,
+                    self.axes,
+                    2.0 if label == "Sum" else 1.3,
+                    self._magnitude_lines.get(label),
+                )
+            )
+        for label, values in phase_series.items():
+            phase_freqs, wrapped_phase = _phase_curve_with_wrap_breaks(freqs_hz, values)
+            curves.append(
+                OverlaySeries(
+                    label,
+                    label,
+                    phase_freqs,
+                    wrapped_phase,
+                    self.phase_axes,
+                    SECONDARY_LINE_WIDTH,
+                    self._phase_lines.get(label),
+                    phase=True,
+                )
+            )
+        return curves
+
+    def _overlay_series_shown(self, curve: OverlayCurve) -> bool:
+        return not curve.phase or self.show_phase_action.isChecked()
+
     def _apply_series_visibility(self) -> None:
         show_phase = self.show_phase_action.isChecked() and self._phase_available
         any_phase_visible = False
@@ -1950,7 +2168,8 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
             phase_visible = visible and show_phase and np.asarray(phase_line.get_ydata()).size > 0
             phase_line.set_visible(phase_visible)
             any_phase_visible = any_phase_visible or phase_visible
-        self.phase_axes.set_visible(any_phase_visible)
+        overlay_phase_visible = self._apply_overlay_visibility()
+        self.phase_axes.set_visible(any_phase_visible or overlay_phase_visible)
         self._refresh_magnitude_legend()
 
     def _refresh_magnitude_legend(self) -> None:
@@ -1960,11 +2179,12 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         visible_lines = [
             self._magnitude_lines[label] for label in self._series_labels if self._series_visibility.get(label, True)
         ]
-        if visible_lines:
-            self.axes.legend(visible_lines, [line.get_label() for line in visible_lines], loc="best")
+        handles, labels = self._legend_with_overlays(visible_lines)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_magnitude_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for label in self._series_labels:
             line = self._magnitude_lines[label]
             if not line.get_visible():
@@ -1976,6 +2196,42 @@ class OnAxisResponseCanvas(RawCoordinatePlotCanvas):
         if finite_rows:
             ymax = float(np.ceil(np.max(np.concatenate(finite_rows)) / 5.0) * 5.0)
             self.axes.set_ylim(ymax - ON_AXIS_DB_SPAN, ymax)
+
+
+def _on_axis_series(state) -> tuple[list[tuple[str, np.ndarray]], dict[str, np.ndarray]]:
+    """On-axis magnitude curves (Sum first, then channels) and phase curves of a normalized plot state."""
+    (
+        freqs_hz,
+        angles_deg,
+        horizontal_spl_db,
+        channel_names,
+        channel_on_axis_spl_db,
+        on_axis_phase_deg,
+        channel_on_axis_phase_deg,
+    ) = state
+    if not np.asarray(freqs_hz).size:
+        return [], {}
+    on_axis = np.asarray(
+        [np.interp(0.0, angles_deg.astype(float), row.astype(float)) for row in horizontal_spl_db],
+        dtype=float,
+    )
+    series: list[tuple[str, np.ndarray]] = [("Sum", on_axis)]
+    phase_series: dict[str, np.ndarray] = {}
+    if on_axis_phase_deg is not None and np.asarray(on_axis_phase_deg).shape == freqs_hz.shape:
+        phase_series["Sum"] = np.asarray(on_axis_phase_deg, dtype=float)
+    if channel_names is not None and channel_on_axis_spl_db is not None:
+        names = np.asarray(channel_names)
+        channel_curves = np.asarray(channel_on_axis_spl_db, dtype=float)
+        for index, name in enumerate(names):
+            if index >= channel_curves.shape[0]:
+                continue
+            label = str(name)
+            series.append((label, channel_curves[index]))
+            if channel_on_axis_phase_deg is not None and index < np.asarray(channel_on_axis_phase_deg).shape[0]:
+                phase = np.asarray(channel_on_axis_phase_deg[index], dtype=float)
+                if phase.shape == freqs_hz.shape:
+                    phase_series[label] = phase
+    return series, phase_series
 
 
 def _phase_curve_with_wrap_breaks(
@@ -2040,7 +2296,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         self._series_labels = ((), ())
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
 
     def _draw_empty(self) -> None:
         self._empty_plot_pending = False
@@ -2056,6 +2312,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         self.axes.set_ylim(*SPINORAMA_SPL_LIMITS)
         self.di_axes.set_ylim(*SPINORAMA_DI_LIMITS)
         self.axes.grid(which="major", color="#808080", linewidth=0.8, alpha=GRID_LINE_ALPHA)
+        self._draw_overlay_curves()
         apply_compact_plot_text(self.axes)
         apply_compact_plot_text(self.di_axes)
         self._apply_manual_axis_limits()
@@ -2067,29 +2324,6 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} dB DI"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        angles_deg: np.ndarray,
-        horizontal_spl_db: np.ndarray,
-        vertical_spl_db: np.ndarray,
-        *,
-        horizontal_reference_angle_deg: float = 0.0,
-        vertical_reference_angle_deg: float = 0.0,
-    ) -> None:
-        curves = compute_spinorama_from_planes(
-            freq_hz=freqs_hz,
-            polar_angle_deg=angles_deg,
-            horizontal_spl_db=horizontal_spl_db,
-            vertical_spl_db=vertical_spl_db,
-            horizontal_reference_angle_deg=horizontal_reference_angle_deg,
-            vertical_reference_angle_deg=vertical_reference_angle_deg,
-        )
-        self._set_comparison_plot_state(_snapshot_spinorama_curves(curves))
-
-    def set_comparison_curves(self, curves: SpinoramaCurves) -> None:
-        self._set_comparison_plot_state(_snapshot_spinorama_curves(curves))
 
     def _current_plot_state(self) -> SpinoramaCurves | None:
         return None if self._plot_state is None else _snapshot_spinorama_curves(self._plot_state)
@@ -2147,8 +2381,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
                 name: self.di_axes.plot(
                     [],
                     [],
-                    linewidth=1.2,
-                    linestyle="--",
+                    linewidth=SECONDARY_LINE_WIDTH,
                     label=name,
                     color=colors.get(name),
                 )[0]
@@ -2180,6 +2413,7 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
             self._spl_lines[name].set_data(curves.freq_hz, values)
         for name, values in di_curves:
             self._di_lines[name].set_data(curves.freq_hz, values)
+        self._draw_overlay_curves()
 
         self.axes.set_ylim(*SPINORAMA_SPL_LIMITS)
         self.di_axes.set_ylim(*SPINORAMA_DI_LIMITS)
@@ -2190,3 +2424,29 @@ class SpinoramaCanvas(RawCoordinatePlotCanvas):
         if self._crosshair_visible:
             self._redraw_crosshair()
         self.draw_idle()
+
+    def _normalized_overlay_state(self, state: SpinoramaCurves) -> SpinoramaCurves:
+        return _snapshot_spinorama_curves(state)
+
+    def _overlay_series(self, state: SpinoramaCurves) -> list[OverlaySeries]:
+        spl = [
+            OverlaySeries(name, name, state.freq_hz, values, self.axes, 1.5, self._spl_lines.get(name))
+            for name, values in state.spl_curves()
+        ]
+        di = [
+            OverlaySeries(
+                name, name, state.freq_hz, values, self.di_axes, SECONDARY_LINE_WIDTH, self._di_lines.get(name)
+            )
+            for name, values in state.di_curves()
+        ]
+        return [*spl, *di]
+
+    def _draw_overlay_curves(self) -> None:
+        """Overlay curves plus their own legend: Main's legend fills the reserved margin below the axes."""
+        self._redraw_overlays()
+        legend = self.di_axes.get_legend()
+        if legend is not None:
+            legend.remove()
+        handles, labels = self._legend_with_overlays(())
+        if handles:
+            self.di_axes.legend(handles, labels, loc="upper right", frameon=False, handlelength=2.4)

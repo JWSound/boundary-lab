@@ -929,7 +929,7 @@ def test_group_delay_masks_channel_and_sum_below_relative_magnitude_floor() -> N
     channels_ms, summed_ms = group_delay_from_channel_pressures(
         frequencies,
         pressure,
-        configured_delay_s=np.asarray([0.002]),
+        known_delay_s=np.asarray([0.002]),
     )
 
     assert np.isnan(channels_ms[0, 2])

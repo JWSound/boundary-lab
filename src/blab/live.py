@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -10,8 +11,10 @@ import numpy as np
 from blab.acoustic_impedance import normalize_generalized_impedance
 from blab.channel_synthesis import (
     channel_drive,
+    channel_drives,
     channel_voltage_gain,
     complex_reference_pressure,
+    complex_reference_pressures,
     flat_target_corrections,
     pressure_to_spl,
     synthesize_channel_basis_spl,
@@ -212,7 +215,7 @@ class LiveSolveDataset:
         channel_count = channel_names.size
         if channel_count == 0:
             raise ValueError("No solved channels are available for on-axis export.")
-        pressures = np.empty((channel_count, len(ordered)), dtype=np.complex64)
+        weighted = np.empty((len(ordered), channel_count, self.polar_angle_deg.size), dtype=np.complex64)
         angles = np.asarray(self.polar_angle_deg, dtype=np.float32)
 
         for freq_index, result in enumerate(ordered):
@@ -225,16 +228,16 @@ class LiveSolveDataset:
             if horizontal.ndim != 2 or horizontal.shape != (channel_count, angles.size):
                 raise ValueError("Channel-basis pressure dimensions are inconsistent with the polar samples.")
 
-            weights = self._channel_basis_weights(result)
-            for channel_index in range(channel_count):
-                pressures[channel_index, freq_index] = complex_reference_pressure(
-                    horizontal[channel_index] * weights[channel_index],
-                    angles,
-                    0.0,
-                )
+            weighted[freq_index] = horizontal * self._channel_basis_weights(result)[:, np.newaxis]
 
+        on_axis = complex_reference_pressures(weighted.reshape(len(ordered) * channel_count, angles.size), angles, 0.0)
+        pressures = on_axis.reshape(len(ordered), channel_count).T.astype(np.complex64)
         freqs = np.asarray([item.freq_hz for item in ordered], dtype=np.float32)
         return freqs, channel_names, pressures
+
+    def bulk_delay_s(self, channel_name: str) -> float:
+        """The delay (seconds) already in a channel's basis that group delay removes before unwrapping; a solve has none."""
+        return 0.0
 
     def as_group_delay_arrays(
         self,
@@ -249,9 +252,10 @@ class LiveSolveDataset:
             return None
         aligned_pressures = solver_to_standard_phasor(self._propagation_aligned_values(pressures, freqs))
         configs_by_name = {channel.name: channel for channel in self.channel_configs}
-        configured_delay_s = np.asarray(
+        known_delay_s = np.asarray(
             [
                 configs_by_name.get(str(name), ChannelConfig(name=str(name))).delay_ms / 1000.0
+                + self.bulk_delay_s(str(name))
                 for name in channel_names.tolist()
             ],
             dtype=np.float64,
@@ -259,7 +263,7 @@ class LiveSolveDataset:
         channel_group_delay_ms, summed_group_delay_ms = group_delay_from_channel_pressures(
             freqs,
             aligned_pressures,
-            configured_delay_s=configured_delay_s,
+            known_delay_s=known_delay_s,
         )
         labels = np.concatenate((np.asarray(["Sum"]), channel_names.astype(str)))
         values = np.vstack((summed_group_delay_ms, channel_group_delay_ms)).astype(
@@ -352,6 +356,7 @@ class LiveSolveDataset:
                 flat_target_reference_angle_deg=self.flat_target_reference_angle_deg,
                 flat_target_enabled=self.flat_target_normalization_enabled,
                 voltage_channel_names=self.voltage_channel_names,
+                drive=self._channel_drive,
             )
             return (
                 synthesized["horizontal_spl_norm_db"],
@@ -393,7 +398,7 @@ class LiveSolveDataset:
         )
         return np.asarray(
             [
-                channel_drive(
+                self._channel_drive(
                     channel_configs_by_name.get(str(channel_name), ChannelConfig(name=str(channel_name))),
                     float(result.freq_hz),
                 )
@@ -409,6 +414,25 @@ class LiveSolveDataset:
             ],
             dtype=np.complex64,
         )
+
+    def _channel_drive(self, channel: ChannelConfig, freq_hz: float) -> complex:
+        """:func:`channel_drive` at one solved frequency, computed for every solved frequency at once and cached.
+
+        A Measurement holds tens of thousands of frequencies: one filter design per frequency froze the GUI for
+        minutes. The cache holds a copy of each channel's settings, so an edited channel computes new drives.
+        """
+
+        # A plain attribute, not a dataclass field: result_io saves every field and replace() copies them.
+        cache: dict[str, tuple[ChannelConfig, dict[float, complex]]] = self.__dict__.setdefault(
+            "_channel_drive_cache", {}
+        )
+        cached = cache.get(channel.name)
+        if cached is None or cached[0] != channel or (freq_hz not in cached[1] and freq_hz in self.results):
+            freqs = np.asarray(sorted(self.results), dtype=np.float64)
+            cached = (copy.deepcopy(channel), dict(zip(freqs.tolist(), channel_drives(channel, freqs).tolist())))
+            cache[channel.name] = cached
+        drive = cached[1].get(freq_hz)
+        return channel_drive(channel, freq_hz) if drive is None else drive
 
     def channel_basis_weights(self, result: FrequencyResult) -> np.ndarray:
         """Return the complex drive applied to each grouped channel basis."""
@@ -428,6 +452,7 @@ class LiveSolveDataset:
                 flat_target_reference_angle_deg=self.flat_target_reference_angle_deg,
                 flat_target_enabled=self.flat_target_normalization_enabled,
                 voltage_channel_names=self.voltage_channel_names,
+                drive=self._channel_drive,
             )
             return synthesized["sphere_spl_norm_db"]
         return result.sphere_spl_norm_db
@@ -444,17 +469,11 @@ class LiveSolveDataset:
             return {}
 
         angles = np.asarray(self.polar_angle_deg, dtype=np.float32)
-        summed_pressures = np.asarray(
-            [
-                complex_reference_pressure(
-                    self._synthesized_complex_pressures(result)[0],
-                    angles,
-                    0.0,
-                )
-                for result in self.ordered_results()
-            ],
-            dtype=np.complex64,
-        )
+        summed_pressures = complex_reference_pressures(
+            np.asarray([self._synthesized_complex_pressures(result)[0] for result in self.ordered_results()]),
+            angles,
+            0.0,
+        ).astype(np.complex64)
         summed_phase_deg = self._propagation_aligned_phase_deg(summed_pressures, freqs)
 
         return {
@@ -498,7 +517,7 @@ def group_delay_from_channel_pressures(
     freqs_hz: np.ndarray,
     channel_pressures: np.ndarray,
     *,
-    configured_delay_s: np.ndarray | None = None,
+    known_delay_s: np.ndarray | None = None,
     valid_relative_db: float = GROUP_DELAY_VALID_RELATIVE_DB,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Derive channel and summed group delay from standard-audio responses.
@@ -520,11 +539,11 @@ def group_delay_from_channel_pressures(
         raise ValueError("Channel pressures must have shape (channel, frequency).")
     delays = (
         np.zeros(pressures.shape[0], dtype=np.float64)
-        if configured_delay_s is None
-        else np.asarray(configured_delay_s, dtype=np.float64)
+        if known_delay_s is None
+        else np.asarray(known_delay_s, dtype=np.float64)
     )
     if delays.shape != (pressures.shape[0],) or not np.all(np.isfinite(delays)):
-        raise ValueError("Configured channel delays must be finite and match the channel count.")
+        raise ValueError("Known channel delays must be finite and match the channel count.")
 
     omega = 2.0 * np.pi * frequencies
     channel_group_delay_s = np.full(pressures.shape, np.nan, dtype=np.float64)

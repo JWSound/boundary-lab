@@ -10,6 +10,8 @@ from matplotlib.ticker import AutoMinorLocator, LogLocator, MaxNLocator
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
+from blab.plot_style import SECONDARY_LINE_WIDTH
+from blab.ui.plot_overlays import OverlayCurve, OverlaySeries
 from blab.ui.plots import (
     DUAL_AXIS_LAYOUT,
     GRID_LINE_ALPHA,
@@ -86,7 +88,7 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
         self._phase_available = False
         self._plot_state = None
         self._reset_crosshair_artists()
-        self._reset_comparison_interaction()
+        self._reset_hold()
         self._sync_trace_filter_actions(())
         self.show_phase_action.setEnabled(False)
 
@@ -96,6 +98,9 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
         clear_plot_axes(self.phase_axes)
         self._reset_plot_data()
         self._configure_axes()
+        self._redraw_overlays()
+        self._apply_series_visibility()
+        self._update_magnitude_limits()
         self._apply_manual_axis_limits()
         self._redraw_crosshair()
         self.draw_idle()
@@ -105,15 +110,6 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
 
     def _format_secondary_crosshair_y(self, value: float) -> str:
         return f"{value:.1f} deg"
-
-    def set_comparison_plot(
-        self,
-        freqs_hz: np.ndarray,
-        channel_names: np.ndarray,
-        magnitude_ohm: np.ndarray,
-        phase_deg: np.ndarray,
-    ) -> None:
-        self._set_comparison_plot_state(self._normalized_plot_state(freqs_hz, channel_names, magnitude_ohm, phase_deg))
 
     @staticmethod
     def _normalized_plot_state(
@@ -167,8 +163,7 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
                 self._phase_lines[label] = self.phase_axes.plot(
                     [],
                     [],
-                    linewidth=1.2,
-                    linestyle=":",
+                    linewidth=SECONDARY_LINE_WIDTH,
                     color=magnitude_line.get_color(),
                 )[0]
                 self._series_visibility.setdefault(label, True)
@@ -185,6 +180,7 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
             self._phase_lines[label].set_data(phase_freqs, wrapped_phase)
         self._phase_available = bool(labels) and bool(np.any(np.isfinite(phase_deg)))
         self.show_phase_action.setEnabled(self._phase_available)
+        self._redraw_overlays()
         self._apply_series_visibility()
         self._update_magnitude_limits()
         self._apply_manual_axis_limits()
@@ -221,6 +217,34 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
         self._invalidate_crosshair_background()
         self.draw_idle()
 
+    def _overlay_series(self, state) -> list[OverlaySeries]:
+        freqs_hz, channel_names, magnitude_ohm, phase_deg = state
+        curves = []
+        for index, value in enumerate(channel_names.tolist()):
+            label = str(value)
+            curves.append(
+                OverlaySeries(
+                    label, label, freqs_hz, magnitude_ohm[index], self.axes, 1.5, self._magnitude_lines.get(label)
+                )
+            )
+            phase_freqs, wrapped_phase = _phase_curve_with_wrap_breaks(freqs_hz, phase_deg[index])
+            curves.append(
+                OverlaySeries(
+                    label,
+                    label,
+                    phase_freqs,
+                    wrapped_phase,
+                    self.phase_axes,
+                    SECONDARY_LINE_WIDTH,
+                    self._phase_lines.get(label),
+                    phase=True,
+                )
+            )
+        return curves
+
+    def _overlay_series_shown(self, curve: OverlayCurve) -> bool:
+        return not curve.phase or self.show_phase_action.isChecked()
+
     def _apply_series_visibility(self) -> None:
         show_phase = self.show_phase_action.isChecked() and self._phase_available
         any_phase_visible = False
@@ -231,18 +255,20 @@ class ElectricalImpedanceCanvas(RawCoordinatePlotCanvas):
             phase_visible = visible and show_phase and np.asarray(phase_line.get_ydata()).size > 0
             phase_line.set_visible(phase_visible)
             any_phase_visible = any_phase_visible or phase_visible
-        self.phase_axes.set_visible(any_phase_visible)
+        overlay_phase_visible = self._apply_overlay_visibility()
+        self.phase_axes.set_visible(any_phase_visible or overlay_phase_visible)
         legend = self.axes.get_legend()
         if legend is not None:
             legend.remove()
         visible_lines = [
             self._magnitude_lines[label] for label in self._series_labels if self._series_visibility.get(label, True)
         ]
-        if visible_lines:
-            self.axes.legend(visible_lines, [line.get_label() for line in visible_lines], loc="best")
+        handles, labels = self._legend_with_overlays(visible_lines)
+        if handles:
+            self.axes.legend(handles, labels, loc="best")
 
     def _update_magnitude_limits(self) -> None:
-        finite_rows = []
+        finite_rows = self._visible_overlay_values(self.axes)
         for label in self._series_labels:
             line = self._magnitude_lines[label]
             if not line.get_visible():

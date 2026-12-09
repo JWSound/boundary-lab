@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from blab.measurements.synthesis import synthesize_channels
 from blab.mesh_inventory import inspect_system_meshes
 from blab.project.migration import AUTO_SEEDED_EXTERIOR_KEY
 from blab.solvers.registry import backend_info
@@ -53,9 +54,11 @@ class DialogActionsMixin:
             balloon_window.activateWindow()
             return
 
-        self.live_dataset.set_channel_synthesis(
-            self.channel_configs(),
-            flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+        synthesize_channels(
+            self.live_dataset,
+            self.displayed_channel_configs(),
+            reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
         )
         raw_balloon = self.live_dataset.as_balloon_raw_bundle()
         if raw_balloon is None:

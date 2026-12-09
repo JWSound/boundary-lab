@@ -19,6 +19,8 @@ from blab.exporting import (
     export_polar_text_files,
 )
 from blab.max_spl import max_spl_limits_from_payload
+from blab.measurements.plots import feeds_plot
+from blab.measurements.synthesis import MeasurementDataset, synthesize_channels
 from blab.plotting import VisualizerConfig
 from blab.ui.plots import FINAL_ISOBAR_ANGLE_SAMPLES, FINAL_ISOBAR_FREQ_SAMPLES
 from blab.ui.speaker_package_dialog import SpeakerPackageDialog
@@ -134,6 +136,8 @@ class ExportsMixin:
                 )
             if dataset.polar_angle_deg.size == 0:
                 return False
+            if isinstance(dataset, MeasurementDataset) and not feeds_plot(plot_id):
+                return False
             if plot_id == "group_delay":
                 return dataset.as_group_delay_arrays() is not None
             if plot_id == "max_spl":
@@ -161,9 +165,11 @@ class ExportsMixin:
         dataset = self.live_dataset
         if dataset is None:
             raise ValueError("No solved plot data is available.")
-        dataset.set_channel_synthesis(
-            self.channel_configs(),
-            flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+        synthesize_channels(
+            dataset,
+            self.displayed_channel_configs(),
+            reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
         )
         entry = next(item for item in self.plot_entries if item.plot_id == plot_id)
         selected = entry.widget.is_series_visible

@@ -160,3 +160,26 @@ def test_project_save_dialog_options(qapp, monkeypatch, tmp_path):
         monkeypatch.setattr(QFileDialog, "exec", accept)
         path, include = service.save_project(None, "test.blab", available, True)
         assert path == tmp_path / "test.blab" and include == (not available)
+
+
+def test_open_files_returns_every_selected_file_and_remembers_their_directory(monkeypatch, tmp_path: Path) -> None:
+    selected = [tmp_path / "woofer hor 0.frd", tmp_path / "woofer hor 30.frd"]
+    settings = MemorySettings()
+    monkeypatch.setattr(
+        file_dialogs_module.QFileDialog,
+        "getOpenFileNames",
+        lambda parent, title, initial_path, file_filter: ([str(path) for path in selected], file_filter),
+    )
+
+    result = FileDialogService(settings, fallback_directory=tmp_path).open_files(None, "Add files", "*.frd")
+
+    assert result == selected
+    assert settings.values[LAST_USED_DIRECTORY_KEY] == str(tmp_path)
+
+
+def test_cancelled_open_files_returns_nothing(monkeypatch, tmp_path: Path) -> None:
+    settings = MemorySettings()
+    monkeypatch.setattr(file_dialogs_module.QFileDialog, "getOpenFileNames", lambda *_args: ([], ""))
+
+    assert FileDialogService(settings, fallback_directory=tmp_path).open_files(None, "Add files") == []
+    assert LAST_USED_DIRECTORY_KEY not in settings.values

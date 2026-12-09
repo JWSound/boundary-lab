@@ -32,6 +32,14 @@ class UnsavedChoice(Enum):
     CANCEL = "cancel"
 
 
+class JsonSaveChoice(Enum):
+    """What the user chose when saving Snapshots to a ``.blab.json``, which cannot hold them."""
+
+    PACKAGE = "package"
+    JSON = "json"
+    CANCEL = "cancel"
+
+
 @dataclass(frozen=True)
 class WorkflowControls:
     """Desired enabled-state of the primary workflow controls."""
@@ -144,6 +152,23 @@ class SolveInputs(Protocol):
 
 
 @runtime_checkable
+class SolveSnapshots(Protocol):
+    """Where a solve leaves its results: the Snapshot list's Latest."""
+
+    def capture_solve_inputs(self) -> None:
+        """Record the inputs of the solve that is starting."""
+
+    def finish_solve(self, session) -> object:
+        """Make a solve that finished every frequency Latest."""
+
+    def discard_solve(self) -> None:
+        """Forget a cancelled, failed or incomplete solve; the list is unchanged."""
+
+    def show_main(self) -> None:
+        """Redraw the result views from Main (after a solve that left no new Latest)."""
+
+
+@runtime_checkable
 class GeometryInputs(Protocol):
     """The domain side of geometry generation.
 
@@ -242,12 +267,6 @@ class PlotPresenter(Protocol):
     def prepared_live_dataset(self, **options):
         """Project the current solve results for plotting, without drawing."""
 
-    def apply_last_completed_comparison(self) -> None:
-        """Overlay the previous completed solve for comparison."""
-
-    def clear_comparison_history(self) -> None:
-        """Forget the stored previous solve."""
-
     def set_spherical_spin_available(self, available: bool) -> None:
         """Enable spherical spin calculations when a solve contains sphere samples."""
 
@@ -300,6 +319,9 @@ class WorkflowView(Protocol):
         ``closing`` only changes the wording: closing the window discards the
         work outright, whereas every other action can still save first.
         """
+
+    def ask_save_json_without_snapshots(self, count: int) -> JsonSaveChoice:
+        """Warn that saving a ``.blab.json`` drops ``count`` Snapshots and report the choice."""
 
     def choose_open_file(self, title: str, file_filter: str) -> Path | None:
         """Ask the user to pick an existing file. None if they cancelled.

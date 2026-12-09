@@ -11,6 +11,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from blab.row_interpolation import interp_rows
+
 SPL_CURVE_NAMES = (
     "On Axis",
     "Listen. Wind.",
@@ -216,17 +218,16 @@ class _PlaneSampler:
 
     def at(self, angle_deg: float) -> np.ndarray:
         angle = float(angle_deg)
-        if self._periodic:
-            angle = ((angle + 180.0) % 360.0) - 180.0
-            angles = np.concatenate((self.angles_deg - 360.0, self.angles_deg, self.angles_deg + 360.0))
-            values = np.concatenate((self.spl_db, self.spl_db, self.spl_db), axis=1)
-        else:
-            angles = self.angles_deg
-            values = self.spl_db
-        return np.asarray(
-            [np.interp(angle, angles, row) for row in values],
-            dtype=float,
-        )
+        if not self._periodic:
+            return interp_rows(angle, self.angles_deg, np.asarray(self.spl_db, dtype=float))
+        angle = ((angle + 180.0) % 360.0) - 180.0
+        count = self.angles_deg.size
+        angles = np.concatenate((self.angles_deg - 360.0, self.angles_deg, self.angles_deg + 360.0))
+        # Interpolating the three-fold copy touches only the two columns around the angle: read just those.
+        upper = min(int(np.searchsorted(angles, angle, side="right")), angles.size - 1)
+        lower = max(upper - 1, 0)
+        columns = np.asarray(self.spl_db[:, [lower % count, upper % count]], dtype=float)
+        return interp_rows(angle, angles[lower : upper + 1], columns)
 
     def samples_in_sectors(
         self,

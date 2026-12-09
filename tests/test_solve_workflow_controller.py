@@ -650,7 +650,6 @@ def test_completed_solve_automatically_requests_configured_max_spl(controller) -
         max_spl_requested = False
         use_final_isobar_resolution = False
         final_isobar_plots_rendered = False
-        last_completed_visualization = None
         solved_count = 1
 
         @staticmethod

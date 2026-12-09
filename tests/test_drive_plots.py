@@ -156,11 +156,6 @@ def test_drive_plot_canvases_stream_capture_and_export(main_window, monkeypatch,
     snapshot = projection.snapshot()
     velocity.values[:] = 9
     assert snapshot.interface_velocity.values[0, 0] == 0.1
-    window.interface_velocity_plot.set_comparison_plot(
-        snapshot.interface_velocity.freq_hz,
-        snapshot.interface_velocity.trace_names,
-        snapshot.interface_velocity.values,
-    )
     window.interface_velocity_plot.set_series_visible("Port", False)
     assert not line.get_visible()
     window.interface_velocity_plot.set_series_visible("Port", True)

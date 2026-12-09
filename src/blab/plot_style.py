@@ -12,6 +12,9 @@ PLOT_LEGEND_SIZE = 9
 PLOT_TITLE_PAD = 7
 GRID_LINE_ALPHA = 0.6
 MINOR_GRID_LINE_ALPHA = 0.3
+# Line type is reserved for Overlays (ADR 0007); secondary curves such as
+# directivity indices, phase and imaginary impedance are solid and thinner than any primary curve.
+SECONDARY_LINE_WIDTH = 0.8
 
 
 def apply_audio_frequency_axis(axes) -> None:

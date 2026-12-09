@@ -821,8 +821,26 @@ class MeshConfigDialog(QDialog):
         return None if value is None else str(value)
 
 
+@dataclass(frozen=True)
+class ChannelDialogMode:
+    """How a channel settings dialog presents itself: the project's (default) or an entry's.
+
+    ``note`` is shown above the table; ``fixed_channels`` keeps the channel list (no Add Channel, Remove or
+    renaming), e.g. for an entry whose channels have solved data. A ``*_disabled_reason`` disables every
+    channel's voltage (a Measurement) or the flat-target switch, saying why.
+    """
+
+    title: str = "Channel Config"
+    note: str | None = None
+    fixed_channels: bool = False
+    voltage_disabled_reason: str | None = None
+    normalization_disabled_reason: str | None = None
+
+
 class ChannelConfigDialog(QDialog):
     channelsApplied = Signal(object, bool)
+    #: Any edit of a value (channels, flat-target switch), before Apply; only valid settings are emitted.
+    channelsEdited = Signal(object, bool)
     closeRequested = Signal()
 
     def __init__(
@@ -833,13 +851,18 @@ class ChannelConfigDialog(QDialog):
         embedded: bool = False,
         normalized_channel_correction: bool = False,
         prescribed_velocity_channel_names: frozenset[str] = frozenset(),
+        mode: ChannelDialogMode | None = None,
     ):
+        """``mode`` sets the title, note and what can't be edited (see :class:`ChannelDialogMode`)."""
         super().__init__(parent)
-        self.setWindowTitle("Channel Config")
+        mode = ChannelDialogMode() if mode is None else mode
+        self.setWindowTitle(mode.title)
+        self._fixed_channels = bool(mode.fixed_channels)
         self.setAttribute(Qt.WA_DeleteOnClose, not embedded)
         self._embedded = bool(embedded)
         self._channels = list(channels) or [ChannelConfig(name="main")]
         self._prescribed_velocity_channel_names = frozenset(prescribed_velocity_channel_names)
+        self._voltage_disabled_reason = mode.voltage_disabled_reason
 
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
@@ -874,19 +897,25 @@ class ChannelConfigDialog(QDialog):
         for channel in self._channels:
             self._append_row(channel)
 
-        add_button = QPushButton("Add Channel")
-        remove_button = QPushButton("Remove")
-        add_button.clicked.connect(self._add_channel)
-        remove_button.clicked.connect(self._remove_selected_channels)
+        self.add_button = QPushButton("Add Channel")
+        self.remove_button = QPushButton("Remove")
+        self.add_button.clicked.connect(self._add_channel)
+        self.remove_button.clicked.connect(self._remove_selected_channels)
+        self.add_button.setEnabled(not self._fixed_channels)
+        self.remove_button.setEnabled(not self._fixed_channels)
 
         button_row = QHBoxLayout()
-        button_row.addWidget(add_button)
-        button_row.addWidget(remove_button)
+        button_row.addWidget(self.add_button)
+        button_row.addWidget(self.remove_button)
         self.normalization_check = QCheckBox("Impose Channel Normalization")
         self.normalization_check.setToolTip(
             "Force a flat reference-axis magnitude for all channels before applying gain, delay, and crossover filters."
         )
         self.normalization_check.setChecked(normalized_channel_correction)
+        if mode.normalization_disabled_reason is not None:
+            self.normalization_check.setEnabled(False)
+            self.normalization_check.setToolTip(mode.normalization_disabled_reason)
+        self.normalization_check.toggled.connect(self._emit_edited)
         button_row.addWidget(self.normalization_check)
         button_row.addStretch(1)
 
@@ -897,10 +926,21 @@ class ChannelConfigDialog(QDialog):
         button_row.addWidget(buttons)
 
         layout = QVBoxLayout(self)
+        self.note_label = QLabel(mode.note or "")
+        self.note_label.setVisible(mode.note is not None)
+        layout.addWidget(self.note_label)
         layout.addWidget(self.table)
         layout.addLayout(button_row)
+        self.table.itemChanged.connect(lambda _item: self._emit_edited())
         if not self._embedded:
             self.resize(1080, min(520, 160 + 34 * max(1, len(self._channels))))
+
+    def _emit_edited(self, *_args) -> None:
+        try:
+            channels = self.channels()
+        except ValueError:
+            return
+        self.channelsEdited.emit(channels, self.normalization_check.isChecked())
 
     def apply(self) -> bool:
         try:
@@ -916,6 +956,8 @@ class ChannelConfigDialog(QDialog):
         self.table.insertRow(row)
 
         name_item = QTableWidgetItem(channel.name)
+        if self._fixed_channels:
+            name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, 0, name_item)
         self.name_items.append(name_item)
 
@@ -925,9 +967,11 @@ class ChannelConfigDialog(QDialog):
         voltage_spin.setSingleStep(0.1)
         voltage_spin.setSuffix(" V")
         voltage_spin.setValue(float(channel.voltage_v))
-        voltage_editable = channel.name not in self._prescribed_velocity_channel_names
-        voltage_spin.setEnabled(voltage_editable)
-        if not voltage_editable:
+        if self._voltage_disabled_reason is not None:
+            voltage_spin.setEnabled(False)
+            voltage_spin.setToolTip(self._voltage_disabled_reason)
+        elif channel.name in self._prescribed_velocity_channel_names:
+            voltage_spin.setEnabled(False)
             voltage_spin.setToolTip(
                 "Voltage is unavailable because this channel contains a prescribed-velocity source."
             )
@@ -976,6 +1020,10 @@ class ChannelConfigDialog(QDialog):
         hpf_type_combo.currentTextChanged.connect(lambda _text, row=row: self._set_frequency_controls_enabled(row))
         lpf_type_combo.currentTextChanged.connect(lambda _text, row=row: self._set_frequency_controls_enabled(row))
         self._set_frequency_controls_enabled(row)
+        for spin in (voltage_spin, level_spin, delay_spin, hpf_freq_spin, lpf_freq_spin):
+            spin.valueChanged.connect(self._emit_edited)
+        for combo in (polarity_combo, hpf_type_combo, lpf_type_combo):
+            combo.currentIndexChanged.connect(self._emit_edited)
 
     def _add_channel(self) -> None:
         used = {item.text().strip() for item in self.name_items}
