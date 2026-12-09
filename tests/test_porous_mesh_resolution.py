@@ -63,6 +63,20 @@ def test_validate_lists_no_mesh_warning_when_the_porous_mesh_resolves_the_maximu
     assert _validate(capsys, _filled_tube(tmp_path, freq_max_hz=2000.0))["warnings"] == []
 
 
+def test_validate_an_air_only_project_against_an_engine_without_the_porous_mesh_api(capsys, monkeypatch) -> None:
+    # The pinned BEAT release has no porous mesh helpers; air-only projects must still validate.
+    import beat_engine.beat_contract as contract
+
+    monkeypatch.delattr(contract, "porous_mesh_edge_length_m", raising=False)
+    monkeypatch.delattr(contract, "porous_mesh_resolution", raising=False)
+    sealed = Path(__file__).parents[1] / "examples" / "Simple_Sealed" / "simple_sealed.blab.json"
+
+    summary = _validate(capsys, sealed)
+
+    assert summary["valid"]
+    assert summary["warnings"] == []
+
+
 def test_validate_checks_the_mesh_at_the_request_overlay_maximum_frequency(tmp_path: Path, capsys) -> None:
     path = _filled_tube(tmp_path, freq_max_hz=2000.0)
     coarse = tmp_path / "coarse.json"
