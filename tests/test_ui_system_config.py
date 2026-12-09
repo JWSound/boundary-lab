@@ -1376,6 +1376,74 @@ def test_saved_regions_rebind_to_unique_compatible_renamed_meshes() -> None:
     assert {mesh.name for mesh in restored.meshes} == {"Replacement Exterior", "Replacement Interior"}
 
 
+def _two_body_volume_mesh(path: Path) -> Path:
+    """Two tetrahedra sharing face (1, 2, 3): volume groups Chamber and Port, one wall face group on each."""
+    meshio.write(
+        path,
+        meshio.Mesh(
+            points=np.asarray(
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+            ),
+            cells=[
+                ("triangle", np.asarray([[0, 2, 1]], dtype=np.int32)),
+                ("triangle", np.asarray([[1, 2, 4]], dtype=np.int32)),
+                ("tetra", np.asarray([[0, 1, 2, 3]], dtype=np.int32)),
+                ("tetra", np.asarray([[1, 2, 3, 4]], dtype=np.int32)),
+            ],
+            cell_data={
+                "gmsh:physical": [np.asarray([tag], dtype=np.int32) for tag in (1, 2, 3, 4)],
+                "gmsh:geometrical": [np.asarray([tag], dtype=np.int32) for tag in (1, 2, 1, 2)],
+            },
+            field_data={
+                "Chamber wall": np.asarray([1, 2], dtype=np.int32),
+                "Port wall": np.asarray([2, 2], dtype=np.int32),
+                "Chamber": np.asarray([3, 3], dtype=np.int32),
+                "Port": np.asarray([4, 3], dtype=np.int32),
+            },
+        ),
+        file_format="gmsh22",
+        binary=False,
+    )
+    return path
+
+
+def test_region_spanning_two_volume_groups_lists_both_bodies_face_groups_and_keeps_both_on_ok(
+    tmp_path: Path,
+) -> None:
+    mesh_entries = (
+        MeshDialogEntry(
+            name="Chamber mesh",
+            source_file=str(_two_body_volume_mesh(tmp_path / "two_bodies.msh")),
+            scale_factor=0.001,
+        ),
+    )
+    (mesh,) = inspect_system_meshes(mesh_entries)
+    assert mesh.volume_groups == ("Chamber", "Port")
+    assert mesh.surface_groups_for_volume("Port") == ("Port wall",)
+    single_body = SystemConfigDialog((mesh,), None, ("main",))
+    seeded = single_body.physical_system()
+    (region,) = (r for r in seeded.regions if r.kind == AcousticRegionKind.BOUNDED_AIR)
+    assert [group.name for group in region.volume_groups] == ["Chamber"]
+    both_bodies = tuple(
+        PhysicalGroupRef(mesh_id=region.mesh_ids[0], dimension=3, name=name) for name in mesh.volume_groups
+    )
+    system = replace(
+        seeded, regions=tuple(replace(r, volume_groups=both_bodies) if r.id == region.id else r for r in seeded.regions)
+    )
+
+    dialog = SystemConfigDialog((mesh,), system, ("main",))
+
+    table = dialog.boundaries_table
+    listed = {
+        table.item(row, 2).text()
+        for row in range(table.rowCount())
+        if table.item(row, 0).data(Qt.ItemDataRole.UserRole) == region.id
+    }
+    assert listed == {"Chamber wall", "Port wall"}
+    applied = dialog.physical_system()
+    assert next(r for r in applied.regions if r.id == region.id).volume_groups == both_bodies
+
+
 def test_system_dialog_opens_with_an_incomplete_saved_region_selection() -> None:
     system = _configured_fixture_dialog().physical_system()
     fem, _bem = inspect_system_meshes(_fixture_mesh_entries())
@@ -1629,33 +1697,33 @@ def test_combined_plane_requests_both_fem_and_bem_spatial_fields() -> None:
     assert {BEM_BOUNDARY_DOMAIN_ID, FEM_VOLUME_DOMAIN_ID} <= domain_ids
 
 
-def test_system_dialog_edits_region_loss_and_rigid_wall_impedance() -> None:
-    dialog = _configured_fixture_dialog()
-    bounded_row = next(
+def _bounded_region_row(dialog) -> int:
+    return next(
         row
         for row in range(dialog.regions_table.rowCount())
         if dialog._region_kind(row) == AcousticRegionKind.BOUNDED_AIR
     )
-    loss_combo = dialog.regions_table.cellWidget(bounded_row, 4)
-    assert isinstance(loss_combo, QComboBox)
-    assert loss_combo.isEnabled()
-    assert [loss_combo.itemData(index) for index in range(loss_combo.count())] == [
-        0.0,
-        0.002,
-        0.005,
-        0.01,
-        0.02,
-        0.05,
-    ]
-    loss_combo.setCurrentIndex(loss_combo.findData(0.02))
+
+
+def test_system_dialog_edits_region_loss_and_rigid_wall_impedance(monkeypatch) -> None:
+    dialog = _configured_fixture_dialog()
+    assert dialog.regions_table.horizontalHeaderItem(4).text() == "Material"
+    bounded_row = _bounded_region_row(dialog)
+    material_button = dialog.regions_table.cellWidget(bounded_row, 4)
+    assert isinstance(material_button, QPushButton)
+    assert material_button.isEnabled()
+    assert material_button.text() == "Air"
+    _accept_material_dialog(monkeypatch, {"bulk_loss_factor": 0.02})
+    material_button.click()
+    assert material_button.text() == "Air – loss 0.02"
     unbounded_row = next(
         row
         for row in range(dialog.regions_table.rowCount())
         if dialog._region_kind(row) == AcousticRegionKind.UNBOUNDED_AIR
     )
-    unbounded_loss_combo = dialog.regions_table.cellWidget(unbounded_row, 4)
-    assert isinstance(unbounded_loss_combo, QComboBox)
-    assert not unbounded_loss_combo.isEnabled()
+    unbounded_button = dialog.regions_table.cellWidget(unbounded_row, 4)
+    assert isinstance(unbounded_button, QPushButton)
+    assert not unbounded_button.isEnabled()
 
     wall_row = next(
         row
@@ -1688,6 +1756,84 @@ def test_system_dialog_edits_region_loss_and_rigid_wall_impedance() -> None:
     assert interior.loss_model["bulk_loss_factor"] == pytest.approx(0.02)
     assert wall.parameters["wall_impedance"]["thickness_m"] == pytest.approx(0.03)
     assert wall.parameters["wall_impedance"]["flow_resistivity_pa_s_per_m2"] == pytest.approx(5000.0)
+
+
+def _accept_material_dialog(monkeypatch, result: dict, opened: list | None = None) -> None:
+    """Replace the modal Material dialog with one that the user accepts with ``result``."""
+
+    class Editor:
+        def __init__(self, loss_model, parent=None, *, region_name=""):
+            if opened is not None:
+                opened.append((dict(loss_model), region_name))
+
+        def exec(self):
+            return system_config_module.QDialog.DialogCode.Accepted
+
+        def loss_model(self):
+            return dict(result)
+
+    monkeypatch.setattr(system_config_module, "RegionMaterialDialog", Editor)
+
+
+GLASS_WOOL_JCAL_LIMP = {
+    "model": "jcal",
+    "frame": "limp",
+    "porosity": 0.94,
+    "flow_resistivity_pa_s_per_m2": 40_000.0,
+    "tortuosity": 1.06,
+    "viscous_characteristic_length_m": 56e-6,
+    "thermal_characteristic_length_m": 110e-6,
+    "static_thermal_permeability_m2": 0.94 * 110e-6**2 / 8,
+    "frame_density_kg_per_m3": 130.0,
+    "preset": "glass_wool",
+}
+
+
+def test_material_dialog_result_round_trips_through_the_project(monkeypatch) -> None:
+    dialog = _configured_fixture_dialog()
+    row = _bounded_region_row(dialog)
+    button = dialog.regions_table.cellWidget(row, 4)
+    opened: list = []
+    _accept_material_dialog(monkeypatch, GLASS_WOOL_JCAL_LIMP, opened)
+
+    button.click()
+
+    assert opened == [({"bulk_loss_factor": 0.0}, "Interior Air 1")]
+    assert button.text() == "JCAL – Glass wool"
+    system = dialog.physical_system()
+    interior = next(region for region in system.regions if region.kind == AcousticRegionKind.BOUNDED_AIR)
+    assert interior.loss_model == GLASS_WOOL_JCAL_LIMP
+    compiled = PhysicalSystemCompiler().compile(system)
+    compiled_interior = next(region for region in compiled.regions if region.id == interior.id)
+    assert "preset" not in compiled_interior.loss_model
+
+    restored = SystemConfigDialog(inspect_system_meshes(_fixture_mesh_entries()), system, ("main",))
+    restored_button = restored.regions_table.cellWidget(_bounded_region_row(restored), 4)
+    assert restored_button.text() == "JCAL – Glass wool"
+    assert restored.physical_system().regions == system.regions
+
+
+def test_lossless_and_legacy_air_regions_round_trip_unchanged_through_the_real_dialog(monkeypatch) -> None:
+    for loss_factor in (0.0, 0.02):
+        dialog = _configured_fixture_dialog()
+        system = dialog.physical_system()
+        system = replace(
+            system,
+            regions=tuple(
+                replace(region, loss_model={"bulk_loss_factor": loss_factor})
+                if region.kind == AcousticRegionKind.BOUNDED_AIR
+                else region
+                for region in system.regions
+            ),
+        )
+        restored = SystemConfigDialog(inspect_system_meshes(_fixture_mesh_entries()), system, ("main",))
+        button = restored.regions_table.cellWidget(_bounded_region_row(restored), 4)
+        assert button.text() == ("Air" if loss_factor == 0.0 else "Air – loss 0.02")
+        assert restored.physical_system().regions == system.regions
+
+        editor = system_config_module.RegionMaterialDialog(dict(button.property("loss_model")))
+        editor.model_combo.setCurrentIndex(editor.model_combo.findData("air"))
+        assert editor.loss_model() == {"bulk_loss_factor": loss_factor}
 
 
 def _thermoviscous_wall_row(dialog):
