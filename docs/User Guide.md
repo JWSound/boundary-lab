@@ -79,9 +79,8 @@ selections are independent and do not change other plots or the channel settings
 Clearing every channel leaves an empty plot; select a channel to restore it.
 
 Plot image and plot data exports follow that plot's selection. The **File > Export
-Polar Data** command continues to export the full system. Previous-solve comparisons
-use the current selection with the previous solve's channel data; captured contours
-remain frozen for comparison. Results without retained complex channel data show
+Polar Data** command continues to export the full system. Captured contours remain
+frozen for comparison. Results without retained complex channel data show
 the combined response with **Traces** disabled. Selection is kept during the session
 and live updates, but is not saved in the project.
 
@@ -91,11 +90,17 @@ All plot types share the same mouse interactions:
 
 - Press and drag the left mouse button to position a crosshair. The crosshair
   remains after release; double-click the plot to remove it.
-- Hold the right mouse button to show the previous completed solve. Releasing
-  the button or moving the pointer outside the plot restores the current solve.
+- Hold the right mouse button to show Overlay 1 while the button is held; the plot
+  title reads "<plot> – <entry>". On curve plots Overlay 1 is drawn like Main with
+  the other Overlays hidden; an Isobar plot shows Overlay 1's Isobar plot in place
+  of the entry chosen in its dropdown. Releasing the button or moving the pointer
+  outside the plot shows the plot's own entry again.
 
-The comparison gesture becomes available after a new solve has replaced a
-previous completed result. Multi-curve plots report the raw cursor coordinates
+When a solve finishes, the old Latest is kept as a **Previous** snapshot directly
+below Latest and ticked as Overlay 1, so the hold always flips to the last run. An
+untouched Previous snapshot is replaced by the next one; rename it, group it or make
+it Main to keep it. Cancelled or failed solves leave the Snapshots list and Latest
+unchanged. Multi-curve plots report the raw cursor coordinates
 rather than snapping to one curve.
 
 ## Menu Bar

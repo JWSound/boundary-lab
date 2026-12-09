@@ -114,6 +114,7 @@ def _stub_mesh_preview_class():
             self.observation_planes = ()
             self.selected_observation_plane_id = None
             self.observation_plane_results = None
+            self.observation_plane_message = None
             self.observation_plane_animation = (None, False)
             self.active_observation_plane_id = None
             self.observation_plane_field_preferences = None
@@ -134,6 +135,9 @@ def _stub_mesh_preview_class():
 
         def set_observation_plane_results(self, results) -> None:
             self.observation_plane_results = results
+
+        def set_observation_plane_message(self, message) -> None:
+            self.observation_plane_message = message
 
         def set_observation_plane_field_preferences(self, *, cache_size_mb, translation_target_fps) -> None:
             self.observation_plane_field_preferences = (cache_size_mb, translation_target_fps)

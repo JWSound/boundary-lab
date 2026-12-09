@@ -27,6 +27,7 @@ class ObservationPlaneController(QObject):
         project: Callable[[], ProjectDocument],
         show_status: Callable[[str], None],
         field_results: Callable[[], ObservationFieldResults | None] | None = None,
+        field_message: Callable[[], str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._window = window
@@ -34,6 +35,7 @@ class ObservationPlaneController(QObject):
         self._project = project
         self._show_status = show_status
         self._field_results = field_results or (lambda: None)
+        self._field_message = field_message or (lambda: None)
         self._dialogs: dict[str, ObservationPlanePropertiesDialog] = {}
         self._active_plane_id: str | None = None
         self._exterior_fields = ExteriorFieldEvaluationService(self)
@@ -55,6 +57,8 @@ class ObservationPlaneController(QObject):
         results = self._field_results()
         if hasattr(self._preview, "set_observation_plane_results"):
             self._preview.set_observation_plane_results(results)
+        if hasattr(self._preview, "set_observation_plane_message"):
+            self._preview.set_observation_plane_message(self._field_message())
         responses = () if results is None else results.response_options
         for dialog in self._dialogs.values():
             frequencies = (

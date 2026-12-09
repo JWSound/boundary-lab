@@ -12,16 +12,20 @@ Follows the shape of :mod:`blab.ui.main_window.solve_workflow`.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from blab.channel_synthesis import channel_configs_from_payload
 from blab.generators.ath import ATH_PROVIDER_ID, ath_source_text, with_ath_source_text
 from blab.generators.registry import restore_generator_document
 from blab.generators.resources import generated_mesh_names as document_mesh_names
 from blab.observation_planes import observation_planes_from_payload
+from blab.paths import working_runs_root
 from blab.physical_model import (
     physical_system_from_dict,
     physical_system_to_dict,
@@ -45,6 +49,7 @@ from blab.project.model import (
     new_project_document,
     unique_generator_name,
 )
+from blab.snapshots import restored_project_payload
 from blab.ui.activity import ActivityController
 from blab.ui.dialogs import (
     MeshDialogEntry,
@@ -56,6 +61,7 @@ from blab.ui.main_window.geometry_store import GeometryStore
 from blab.ui.main_window.project_session import ProjectSession, canonical_payload
 from blab.ui.main_window.workflow_view import (
     FrequencyRange,
+    JsonSaveChoice,
     ProjectInputs,
     UnsavedChoice,
     WorkflowView,
@@ -65,6 +71,10 @@ from blab.ui.settings import (
     gui_preferences_with_project_preferences,
     project_preferences_from_gui,
 )
+from blab.ui.source_channel_config import channel_config_payload
+
+if TYPE_CHECKING:
+    from blab.ui.main_window.snapshots import SnapshotsController
 
 #: Shared by the Ath design import and export pickers.
 ATH_CONFIG_FILTER = "Ath config files (*.cfg);;All files (*)"
@@ -93,11 +103,14 @@ class ProjectWorkflowController(QObject):
         new_project_defaults: Callable[[], ProjectPreferencesState],
         remember_recent: Callable[[Path], None],
         forget_recent: Callable[[Path], None],
+        snapshots: SnapshotsController,
         activities: ActivityController | None = None,
         preparations=None,
         solve_session=None,
     ) -> None:
         super().__init__(parent)
+        self._snapshots = snapshots
+        self._saved_snapshots_revision = snapshots.revision
         self._view = view
         self._inputs = inputs
         self._session = session
@@ -219,14 +232,19 @@ class ProjectWorkflowController(QObject):
     def mark_project_clean(self) -> None:
         self._session.mark_clean(self.project_payload())
 
+    def _current_run_id(self):
+        latest = self._snapshots.snapshots.latest
+        current = latest.content.results.get("solved_system") if latest is not None else None
+        return current.run_id if current else None
+
     def has_unsaved_project_changes(self) -> bool:
-        current = self._solve_session.solved_system if self._solve_session else None
-        results_changed = (
-            self._include_results
-            and (self._session.path is None or self._session.path.suffix.lower() == ".blab")
-            and (current.run_id if current else None) != self._saved_run_id
+        packaged = self._session.path is None or self._session.path.suffix.lower() == ".blab"
+        results_changed = packaged and self._include_results and self._current_run_id() != self._saved_run_id
+        # A .blab.json cannot hold Snapshots, so only its Snapshots (not Latest) keep it unsaved: the save warns.
+        snapshots_changed = self._snapshots.revision != self._saved_snapshots_revision and (
+            packaged or self._unsaveable_snapshot_count() > 0
         )
-        return results_changed or self._session.has_unsaved_changes(self.project_payload())
+        return results_changed or snapshots_changed or self._session.has_unsaved_changes(self.project_payload())
 
     def confirm_unsaved_project_changes(self, action: str) -> bool:
         """Whether ``action`` may proceed, saving first if the user asks for it.
@@ -258,6 +276,8 @@ class ProjectWorkflowController(QObject):
         )
         self._include_results = True
         self._saved_run_id = None
+        self._snapshots.reset()
+        self._saved_snapshots_revision = self._snapshots.revision
         self._apply_project_preferences(defaults)
         self._geometry_store.generated_by_document_id = {}
         self._inputs.rebuild_generator_document_tabs()
@@ -271,7 +291,17 @@ class ProjectWorkflowController(QObject):
     def save_project(self) -> bool:
         if self._session.path is None:
             return self.save_project_as()
+        if self._session.path.suffix.lower() != ".blab" and (count := self._unsaveable_snapshot_count()):
+            choice = self._view.ask_save_json_without_snapshots(count)
+            if choice is JsonSaveChoice.PACKAGE:
+                return self.save_project_as()
+            if choice is not JsonSaveChoice.JSON:
+                return False
         return self._save_project_to_path(self._session.path)
+
+    def _unsaveable_snapshot_count(self) -> int:
+        """The Snapshots a .blab.json save would drop; Latest is just the last solve and is not counted."""
+        return sum(not entry.is_latest for entry in self._snapshots.snapshots.entries_in_list_order())
 
     @Slot()
     def save_project_as(self) -> bool:
@@ -288,6 +318,8 @@ class ProjectWorkflowController(QObject):
         return self._save_project_to_path(path, include_results)
 
     def _has_results(self):
+        if self._snapshots.snapshots.latest is not None:
+            return True
         return (
             self._solve_session is not None
             and self._solve_session.result_builder is None
@@ -301,13 +333,18 @@ class ProjectWorkflowController(QObject):
 
                 include_results = self._include_results if include_results is None else include_results
                 project_path = write_package(
-                    path, self.project_payload(), include_results, self._solve_session if self._has_results() else None
+                    path,
+                    self.project_payload(),
+                    include_results,
+                    snapshots=self._snapshots.snapshots,
+                    store=self._snapshots.store,
                 )
+                self._saved_snapshots_revision = self._snapshots.revision
                 self._include_results = include_results
-                current = self._solve_session.solved_system if self._solve_session else None
-                self._saved_run_id = current.run_id if current else None
+                self._saved_run_id = self._current_run_id()
             else:
                 project_path = write_project_file(path, self.project_payload())
+                self._saved_snapshots_revision = self._snapshots.revision
             self._session.path = project_path
             self._remember_recent(project_path)
             self.mark_project_clean()
@@ -339,11 +376,10 @@ class ProjectWorkflowController(QObject):
 
     def _load_project_from_path(self, path: Path) -> None:
         def read_document():
+            """``(payload, include_results, results, snapshots)``; ``snapshots`` is ``(list, store)`` or None."""
             if path.suffix.lower() == ".blab":
-                from blab.project.package import read_package
-
-                return read_package(path, with_results=True)
-            return read_project_file(path), True, None
+                return _read_package_with_snapshots(path)
+            return read_project_file(path), True, None, None
 
         if self._preparations is not None:
             self._preparations.cancel("preview")
@@ -352,20 +388,20 @@ class ProjectWorkflowController(QObject):
             snapshot = deepcopy(document)
 
             def read():
-                payload, include_results, results = read_document()
+                payload, include_results, results, snapshots = read_document()
                 generated = {}
                 for item in generator_documents_from_payload(payload.get("generator_documents")):
                     try:
                         generated[item.id] = restore_generator_document(item)
                     except Exception:
                         generated[item.id] = None
-                return payload, generated, include_results, results
+                return payload, generated, include_results, results, snapshots
 
             def complete(result):
-                if self._project is not document:
-                    return
-                if self._project != snapshot:
-                    self._view.show_status("Project opening discarded because the current project changed")
+                if self._project is not document or self._project != snapshot:
+                    _close_loaded_snapshots(result[-1])
+                    if self._project is document:
+                        self._view.show_status("Project opening discarded because the current project changed")
                     return
                 self._finish_project_load(path, *result)
 
@@ -377,27 +413,32 @@ class ProjectWorkflowController(QObject):
             return
         try:
             with self._activities.start("Reading project..."):
-                payload, include_results, results = read_document()
-            self._finish_project_load(path, payload, None, include_results, results)
+                payload, include_results, results, snapshots = read_document()
+            self._finish_project_load(path, payload, None, include_results, results, snapshots)
         except Exception as exc:
             self._view.show_error("Open project failed", str(exc))
 
-    def _finish_project_load(self, path, payload, generated_results=None, include_results=True, results=None):
+    def _finish_project_load(
+        self, path, payload, generated_results=None, include_results=True, results=None, snapshots=None
+    ):
         try:
             with self._activities.start("Opening project..."):
                 self._apply_project_payload(payload, generated_results=generated_results)
                 self._include_results = include_results
-                current = results.get("solved_system") if results else None
-                self._saved_run_id = current.run_id if current else None
+                self._snapshots.reset(*(snapshots or ()))
+                snapshots = None
+                self._saved_snapshots_revision = self._snapshots.revision
                 if results is not None:
                     for key, value in results.items():
                         setattr(self._solve_session, key, value)
                     self._view.restored_project_results()
+                self._saved_run_id = self._current_run_id()
                 self._session.path = path
                 self._remember_recent(path)
                 self.mark_project_clean()
                 self._view.show_status(f"Opened project {path}")
         except Exception as exc:
+            _close_loaded_snapshots(snapshots)
             self._view.show_error("Open project failed", str(exc))
 
     # -- project preferences ------------------------------------------------
@@ -412,6 +453,37 @@ class ProjectWorkflowController(QObject):
             )
         )
 
+    # -- restoring Snapshot inputs -------------------------------------------
+
+    def restore_snapshot_inputs(self, entry, store) -> bool:
+        """Replace the designs, meshes, physical system and channel settings with ``entry``'s, after asking.
+
+        The files come from ``store`` as editable copies in a new directory under the working runs folder,
+        so later regenerations write over the project's own copies and never into the store (ADR 0006).
+        Solve results, Main and Latest stay as they are. Returns whether the inputs were restored.
+        """
+        inputs = entry.content.inputs
+        if inputs is None:
+            return False
+        if not self._view.confirm(
+            "Restore inputs",
+            f"Replace the generator designs, imported meshes, physical system and channel settings "
+            f"with those of \u201c{entry.name}\u201d?",
+        ):
+            return False
+        root = working_runs_root() / "restored_inputs"
+        root.mkdir(parents=True, exist_ok=True)
+        captured = store.restore(inputs, tempfile.mkdtemp(prefix="restore-", dir=root))
+        channels = captured.get("channel_config_by_name")
+        if channel_configs_from_payload(channels) != tuple(entry.content.channel_configs):
+            channels = channel_config_payload(tuple(entry.content.channel_configs))
+        payload = restored_project_payload(
+            self.project_payload(), captured, channel_config_by_name=channels if isinstance(channels, dict) else {}
+        )
+        self._apply_project_payload(payload, restoring_inputs=True)
+        self._view.show_status(f"Restored inputs from {entry.name}")
+        return True
+
     # -- applying a loaded payload -----------------------------------------
 
     def _apply_project_payload(
@@ -419,7 +491,13 @@ class ProjectWorkflowController(QObject):
         payload: dict,
         *,
         generated_results: dict | None = None,
+        restoring_inputs: bool = False,
     ) -> None:
+        """Replace the open project with ``payload``.
+
+        ``restoring_inputs`` keeps the frequency range and preferences in the view and the solve results:
+        only the inputs changed, so nothing that shows results is invalidated.
+        """
         self._inputs.discard_channel_config_dialog()
         source_config = payload.get("source_config_by_name", {})
         if not isinstance(source_config, dict):
@@ -484,7 +562,8 @@ class ProjectWorkflowController(QObject):
             observation_planes=observation_planes_from_payload(payload.get("observation_planes")),
         )
         self._session.replace(loaded_document, path=self._session.path)
-        self._apply_project_preferences(loaded_document.project_preferences)
+        if not restoring_inputs:
+            self._apply_project_preferences(loaded_document.project_preferences)
         self._geometry_store.generated_by_document_id = {}
         for document in self._project.generator_documents:
             result = (
@@ -509,6 +588,9 @@ class ProjectWorkflowController(QObject):
                 self._geometry_store.clear_imported_radiators()
         self._inputs.ensure_seeded_exterior_system()
 
+        if restoring_inputs:
+            self.project_state_changed.emit("inputs_restored")
+            return
         self.project_state_changed.emit("project_loaded")
         self.solve_results_invalidated.emit("project_loaded")
 
@@ -563,3 +645,29 @@ class ProjectWorkflowController(QObject):
             self._view.show_status(f"Exported {path}")
         except Exception as exc:
             self._view.show_error("Export failed", str(exc))
+
+
+def _read_package_with_snapshots(path: Path):
+    """Read a package into a new snapshot store: ``(payload, include_results, main_results, (list, store))``.
+
+    The store is owned by the caller from here on; the session results are Main's, which the plots show (an
+    own copy, since plotting re-synthesizes the live dataset).
+    """
+    from blab.project.package import read_project_package
+    from blab.snapshots import SnapshotStore
+    from blab.snapshots.results import copy_results
+
+    store = SnapshotStore.temporary()
+    try:
+        package = read_project_package(path, store=store)
+    except Exception:
+        store.close()
+        raise
+    main = package.snapshots.main
+    results = copy_results(main.content.results) if main is not None else None
+    return package.payload, package.include_results, results, (package.snapshots, store)
+
+
+def _close_loaded_snapshots(snapshots) -> None:
+    if snapshots is not None:
+        snapshots[1].close()

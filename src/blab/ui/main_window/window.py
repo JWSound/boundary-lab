@@ -56,14 +56,17 @@ from blab.ui.main_window.exports import ExportsMixin
 from blab.ui.main_window.generator_documents import GeneratorDocumentsMixin
 from blab.ui.main_window.geometry_store import GeometryStore
 from blab.ui.main_window.geometry_workflow import GeometryWorkflowController
+from blab.ui.main_window.main_display import MainDisplayMixin
 from blab.ui.main_window.mesh_workflow import MeshWorkflowMixin
 from blab.ui.main_window.observation_planes import ObservationPlaneController
+from blab.ui.main_window.overlay_presenter import OverlayPresenterMixin
 from blab.ui.main_window.panels import PanelVisibilityMixin
 from blab.ui.main_window.plot_presenter import PlotPresenterMixin
 from blab.ui.main_window.preferences import PreferencesMixin
 from blab.ui.main_window.project_session import ProjectSession
 from blab.ui.main_window.project_workflow import ProjectWorkflowController
 from blab.ui.main_window.radiators import RadiatorsMixin
+from blab.ui.main_window.snapshots import SnapshotsController
 from blab.ui.main_window.solve_session import SolveSession
 from blab.ui.main_window.solve_workflow import SolveWorkflowController
 from blab.ui.main_window.state_sync import StateSyncMixin
@@ -77,7 +80,6 @@ from blab.ui.max_spl_plot import MaxSplCanvas
 from blab.ui.mesh_assembly import (
     MeshAssemblyService,
 )
-from blab.ui.observation_plane_results import observation_field_results_from_solved_system
 from blab.ui.operation_controllers import (
     GeometryController,
     SolveController,
@@ -99,6 +101,7 @@ from blab.ui.settings import (
     project_preferences_from_gui,
     settings_int,
 )
+from blab.ui.snapshots_panel import SnapshotsPanel
 
 
 class MainWindow(
@@ -113,6 +116,8 @@ class MainWindow(
     ExportsMixin,
     DialogActionsMixin,
     PlotPresenterMixin,
+    OverlayPresenterMixin,
+    MainDisplayMixin,
     QMainWindow,
 ):
     mesh_state_changed = Signal(str)
@@ -302,6 +307,15 @@ class MainWindow(
         self._apply_theme()
         self.geometry_store = GeometryStore()
         self.solve_session = SolveSession()
+        self.snapshots = SnapshotsController(
+            self,
+            project_payload=lambda: self.project_workflow.project_payload(),
+            restore_inputs=lambda entry, store: self.project_workflow.restore_snapshot_inputs(entry, store),
+        )
+        self.snapshots.main_changed.connect(self._display_main)
+        self.snapshots.list_replaced.connect(self.discard_entry_channel_config_dialog)
+        self.snapshots.changed.connect(self.close_channel_config_dialog_of_hidden_entry)
+        self.snapshots.changed.connect(self.refresh_overlays)
         self.solve_workflow = SolveWorkflowController(
             self,
             view=self,
@@ -313,6 +327,7 @@ class MainWindow(
             geometry_controller=self.geometry_controller,
             solve_controller=self.solve_controller,
             preparations=self.preparations,
+            snapshots=self.snapshots,
         )
         self.solve_workflow.mesh_state_changed.connect(self.mesh_state_changed)
         self.geometry_workflow = GeometryWorkflowController(
@@ -339,6 +354,7 @@ class MainWindow(
             forget_recent=lambda path: self._remove_recent_project(path),
             activities=self.activities,
             preparations=self.preparations,
+            snapshots=self.snapshots,
         )
         self.project_workflow.project_state_changed.connect(self.project_state_changed)
         self.project_workflow.solve_results_invalidated.connect(self.solve_results_invalidated)
@@ -380,6 +396,8 @@ class MainWindow(
         from blab.ui.mesh_preview import MeshPreview
 
         self.preview = MeshPreview()
+        self.snapshots_panel = SnapshotsPanel(self.snapshots)
+        self.snapshots_panel.edit_channel_settings_requested.connect(self.open_entry_channel_config)
         self._apply_field_preferences()
         self.observation_plane_controller = ObservationPlaneController(
             self,
@@ -387,13 +405,8 @@ class MainWindow(
             preview=self.preview,
             project=self._project_document,
             show_status=self.show_status,
-            field_results=lambda: observation_field_results_from_solved_system(
-                self.solved_system,
-                component_channel_by_id=self.project.component_channel_by_id,
-                channel_configs=self.channel_configs(),
-                flat_target_enabled=self.preferences.normalized_channel_correction,
-                flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
-            ),
+            field_results=self.displayed_field_results,
+            field_message=self.observation_plane_message,
         )
         if self.has_solver_meshes():
             startup("Loading mesh preview...")

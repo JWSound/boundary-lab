@@ -143,6 +143,9 @@ class PreferencesMixin:
             self.reset_window_layout()
             return
         self.workspace.restoreState(dock_state)
+        if not _dock_state_names(dock_state, self.snapshots_dock.objectName()):
+            # Saved before the Snapshots panel existed: Qt leaves an unknown dock wherever it was.
+            self._place_snapshots_dock()
         self._sync_dock_view_actions()
 
     @Slot()
@@ -151,6 +154,7 @@ class PreferencesMixin:
         for dock in (self.editor_dock, self.preview_dock, *self.plot_docks.values()):
             dock.setFloating(False)
         self.workspace.restoreState(QByteArray.fromBase64(DEFAULT_DOCK_STATE_B64.encode("ascii")))
+        self._place_snapshots_dock()
         self.editor_dock.show()
         self.preview_dock.show()
         for dock in self.plot_docks.values():
@@ -158,7 +162,7 @@ class PreferencesMixin:
         self._sync_dock_view_actions()
 
     def _sync_dock_view_actions(self) -> None:
-        for dock_id in ("editor", "preview"):
+        for dock_id in self._panel_docks():
             self._sync_panel_view_action(dock_id)
         for entry in self.plot_entries:
             action = self.plot_view_actions.get(entry.plot_id)
@@ -225,8 +229,9 @@ class PreferencesMixin:
                 else:
                     if self.live_dataset is not None:
                         self.live_dataset.set_channel_synthesis(
-                            self.channel_configs(),
+                            self.displayed_channel_configs(),
                             flat_target_reference_angle_deg=project.horizontal_normalization_angle,
+                            flat_target_enabled=project.normalized_channel_correction,
                         )
                     if self.balloon_window is not None and self.balloon_window.isVisible():
                         self.balloon_window.set_presentation(
@@ -302,3 +307,8 @@ class PreferencesMixin:
             self.status_label.setText("Generator Plugins updated")
         finally:
             dialog.deleteLater()
+
+
+def _dock_state_names(state, object_name: str) -> bool:
+    """Whether a ``QMainWindow.saveState`` blob mentions a dock (object names are stored as UTF-16)."""
+    return object_name.encode("utf-16-be") in bytes(state)

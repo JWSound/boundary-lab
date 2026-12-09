@@ -6,6 +6,20 @@ from PySide6.QtCore import QTimer, Slot
 
 from blab.max_spl import max_spl_limits_from_payload, max_spl_limits_payload
 from blab.spinorama import compute_spinorama_from_planes
+from blab.ui.main_window.canvas_states import (
+    draw_isobar_state,
+    electrical_impedance_state,
+    excursion_state,
+    group_delay_state,
+    impedance_state,
+    interface_radiation_state,
+    interface_velocity_state,
+    isobar_state,
+    max_spl_state,
+    on_axis_state,
+    real_input_power_state,
+    selected_isobar_channels,
+)
 from blab.ui.main_window.plot_controls import contour_controls
 from blab.ui.main_window_widgets import (
     PlotEntry,
@@ -145,129 +159,6 @@ class PlotPresenterMixin:
             return
         canvas.set_axis_limits(dialog.limits())
 
-    def apply_last_completed_comparison(self) -> None:
-        dataset = self.solve_session.last_completed_visualization
-        if dataset is None:
-            for entry in self.plot_entries:
-                entry.widget.clear_comparison_plot()
-            return
-        isobar = dataset.isobar
-        options = {
-            "shading": FINAL_ISOBAR_SHADING,
-            "contour_step_db": self.preferences.isobar_contour_step_db,
-        }
-        if isobar is None:
-            self.horizontal_plot.clear_comparison_plot()
-            self.vertical_plot.clear_comparison_plot()
-        else:
-            for canvas, plane in ((self.horizontal_plot, "horizontal_db"), (self.vertical_plot, "vertical_db")):
-                basis = isobar.channel_basis
-                selected = (
-                    isobar
-                    if basis is None
-                    else isobar.select_channels(
-                        frozenset(name for name in basis.names if canvas.is_series_visible(name))
-                    )
-                )
-                if selected is None:
-                    canvas.clear_comparison_plot()
-                else:
-                    canvas.set_comparison_plot(
-                        selected.freq_hz,
-                        selected.angle_deg,
-                        getattr(selected, plane),
-                        selected.clip_min_db,
-                        selected.clip_max_db,
-                        **options,
-                    )
-
-        impedance = dataset.impedance
-        if impedance is None:
-            self.impedance_plot.clear_comparison_plot()
-        else:
-            self.impedance_plot.set_comparison_plot(
-                impedance.freq_hz,
-                impedance.radiator_names,
-                impedance.real,
-                impedance.imaginary,
-            )
-
-        for name in ("real_input_power", "interface_velocity", "interface_radiation"):
-            canvas = getattr(self, f"{name}_plot")
-            data = getattr(dataset, name)
-            if data is None:
-                canvas.clear_comparison_plot()
-            else:
-                canvas.set_comparison_plot(data.freq_hz, data.trace_names, data.values)
-        electrical_impedance = dataset.electrical_impedance
-        if electrical_impedance is None:
-            self.electrical_impedance_plot.clear_comparison_plot()
-        else:
-            self.electrical_impedance_plot.set_comparison_plot(
-                electrical_impedance.freq_hz,
-                electrical_impedance.channel_names,
-                electrical_impedance.magnitude_ohm,
-                electrical_impedance.phase_deg,
-            )
-        response = dataset.response
-        if response is None:
-            self.on_axis_plot.clear_comparison_plot()
-        else:
-            self.on_axis_plot.set_comparison_plot(
-                response.freq_hz,
-                response.angle_deg,
-                response.horizontal_spl_db,
-                response.channel_on_axis_names,
-                response.channel_on_axis_spl_db,
-                response.on_axis_phase_deg,
-                response.channel_on_axis_phase_deg,
-            )
-
-        group_delay = dataset.group_delay
-        if group_delay is None:
-            self.group_delay_plot.clear_comparison_plot()
-        else:
-            self.group_delay_plot.set_comparison_plot(
-                group_delay.freq_hz,
-                group_delay.trace_names,
-                group_delay.group_delay_ms,
-            )
-        if dataset.excursion is None:
-            self.excursion_plot.clear_comparison_plot()
-        else:
-            self.excursion_plot.set_comparison_plot(
-                dataset.excursion.freq_hz,
-                dataset.excursion.transducer_names,
-                dataset.excursion.excursion_mm,
-            )
-        if dataset.max_spl is None:
-            self.max_spl_plot.clear_comparison_plot()
-        else:
-            self.max_spl_plot.set_comparison_plot(
-                dataset.max_spl.freq_hz,
-                dataset.max_spl.channel_names,
-                dataset.max_spl.spl_db,
-            )
-        if response is None:
-            self.spinorama_plot.clear_comparison_plot()
-        else:
-            if dataset.spinorama_planes is None:
-                self.spinorama_plot.set_comparison_plot(
-                    response.freq_hz,
-                    response.angle_deg,
-                    response.horizontal_spl_db,
-                    response.vertical_spl_db,
-                    horizontal_reference_angle_deg=response.spin_horizontal_reference_angle_deg,
-                    vertical_reference_angle_deg=response.spin_vertical_reference_angle_deg,
-                )
-            else:
-                self.spinorama_plot.set_comparison_curves(self._spinorama_curves_for_projection(dataset))
-
-    def clear_comparison_history(self) -> None:
-        self._solve_session().forget_comparison()
-        for entry in self.plot_entries:
-            entry.widget.clear_comparison_plot()
-
     def visible_isobar_plots(self) -> tuple[IsobarCanvas, ...]:
         plots: list[IsobarCanvas] = []
         horizontal_dock = self.plot_docks.get("horizontal_isobar")
@@ -284,10 +175,12 @@ class PlotPresenterMixin:
             ("vertical_isobar", self.vertical_plot),
         ):
             dock = self.plot_docks.get(plot_id)
+            # An Overlay's Isobar plot is always drawn from finished results at final resolution.
+            overlay = self.shown_isobar_entry(plot) is not None
             controls = contour_controls(
-                has_live_data=self.live_dataset is not None and plot.has_selected_traces(),
-                final_resolution_active=self.solve_session.use_final_isobar_resolution,
-                final_plots_rendered=self.solve_session.final_isobar_plots_rendered,
+                has_live_data=(overlay or self.live_dataset is not None) and plot.has_selected_traces(),
+                final_resolution_active=overlay or self.solve_session.use_final_isobar_resolution,
+                final_plots_rendered=overlay or self.solve_session.final_isobar_plots_rendered,
                 plot_visible=dock is not None and not dock.isHidden(),
                 has_captured_contours=plot.has_captured_contours,
             )
@@ -339,30 +232,36 @@ class PlotPresenterMixin:
             freq_samples = live_plot_freq_samples(self.preferences.live_plot_quality)
         return self.result_projection_service.prepare(
             self.live_dataset,
-            self.channel_configs(),
-            ProjectionOptions(
-                angle_samples=angle_samples,
-                freq_samples=freq_samples,
-                octave_smoothing=self.preferences.polar_smoothing,
-                horizontal_reference_angle_deg=self.preferences.horizontal_normalization_angle,
-                vertical_reference_angle_deg=self.preferences.vertical_normalization_angle,
-                spin_horizontal_reference_angle_deg=self.preferences.spin_horizontal_reference_angle,
-                spin_vertical_reference_angle_deg=self.preferences.spin_vertical_reference_angle,
-                min_db=self.preferences.spl_min_db,
-                max_db=self.preferences.spl_max_db,
-            ),
+            self.displayed_channel_configs(),
+            self._projection_options(angle_samples, freq_samples),
             transducer_motion=self._solve_session().transducer_motion,
             electrical_impedance=self._solve_session().electrical_impedance,
             interface_velocity=self._solve_session().interface_velocity,
             interface_radiation=self._solve_session().interface_radiation,
             acoustic_load_impedance=self._solve_session().acoustic_load_impedance,
-            max_spl_limits=(
-                max_spl_limits_from_payload(self.project.max_spl_limits_by_channel)
-                if self._solve_session().max_spl_requested
-                else None
-            ),
+            max_spl_limits=self._requested_max_spl_limits(),
             voltage_channel_names=self._solve_session().voltage_channel_names,
         )
+
+    def _projection_options(self, angle_samples: int, freq_samples: int) -> ProjectionOptions:
+        return ProjectionOptions(
+            angle_samples=angle_samples,
+            freq_samples=freq_samples,
+            octave_smoothing=self.preferences.polar_smoothing,
+            horizontal_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            vertical_reference_angle_deg=self.preferences.vertical_normalization_angle,
+            spin_horizontal_reference_angle_deg=self.preferences.spin_horizontal_reference_angle,
+            spin_vertical_reference_angle_deg=self.preferences.spin_vertical_reference_angle,
+            min_db=self.preferences.spl_min_db,
+            max_db=self.preferences.spl_max_db,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
+        )
+
+    def _requested_max_spl_limits(self):
+        """The project's max-SPL limits while maximum SPL is requested, else ``None``."""
+        if not self._solve_session().max_spl_requested:
+            return None
+        return max_spl_limits_from_payload(self.project.max_spl_limits_by_channel)
 
     def _plot_entry_is_actively_visible(self, entry: PlotEntry) -> bool:
         dock = self.plot_docks.get(entry.plot_id)
@@ -398,13 +297,13 @@ class PlotPresenterMixin:
         if dataset is None:
             return None
 
+        self.refresh_overlays()
         for entry in visible_entries:
             entry.update(dataset)
         return dataset
 
     def refresh_polar_channel_selection(self) -> None:
         self.refresh_plots(active_only=True)
-        self.apply_last_completed_comparison()
         self.refresh_contour_controls()
 
     def _selected_isobar(
@@ -415,133 +314,69 @@ class PlotPresenterMixin:
         isobar = dataset.isobar
         basis = None if isobar is None else isobar.channel_basis
         canvas.set_channel_names(() if basis is None else basis.names)
-        if basis is None:
-            return isobar
-        return isobar.select_channels(frozenset(name for name in basis.names if canvas.is_series_visible(name)))
+        return selected_isobar_channels(canvas, isobar)
 
     def _update_horizontal_plot(self, dataset: VisualizationProjection) -> None:
-        isobar = self._selected_isobar(self.horizontal_plot, dataset)
-        if isobar is None:
-            self.horizontal_plot._draw_empty()
-            return
-        self.horizontal_plot.update_plot(
-            isobar.freq_hz,
-            isobar.angle_deg,
-            isobar.horizontal_db,
-            isobar.clip_min_db,
-            isobar.clip_max_db,
-            shading=FINAL_ISOBAR_SHADING if self.solve_session.use_final_isobar_resolution else LIVE_ISOBAR_SHADING,
-            contour_step_db=self.preferences.isobar_contour_step_db,
-        )
+        self._draw_isobar(self.horizontal_plot, dataset, "horizontal_db")
 
     def _update_vertical_plot(self, dataset: VisualizationProjection) -> None:
-        isobar = self._selected_isobar(self.vertical_plot, dataset)
+        self._draw_isobar(self.vertical_plot, dataset, "vertical_db")
+
+    def _draw_isobar(self, canvas: IsobarCanvas, dataset: VisualizationProjection | None, attribute: str) -> None:
+        """Draw the entry chosen in ``canvas``'s dropdown: Main from ``dataset``, or an Overlay."""
+        shown, overlay = self._isobar_dataset(canvas, dataset)
+        isobar = None if shown is None else self._selected_isobar(canvas, shown)
         if isobar is None:
-            self.vertical_plot._draw_empty()
+            canvas.show_empty()
             return
-        self.vertical_plot.update_plot(
-            isobar.freq_hz,
-            isobar.angle_deg,
-            isobar.vertical_db,
-            isobar.clip_min_db,
-            isobar.clip_max_db,
-            shading=FINAL_ISOBAR_SHADING if self.solve_session.use_final_isobar_resolution else LIVE_ISOBAR_SHADING,
+        final = overlay or self.solve_session.use_final_isobar_resolution
+        state = isobar_state(
+            isobar,
+            attribute,
+            shading=FINAL_ISOBAR_SHADING if final else LIVE_ISOBAR_SHADING,
             contour_step_db=self.preferences.isobar_contour_step_db,
         )
+        draw_isobar_state(canvas, state)
 
     def _update_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        if dataset.impedance is None:
-            self.impedance_plot._draw_empty()
-            return
-        impedance = dataset.impedance
-        self.impedance_plot.update_plot(
-            impedance.freq_hz,
-            impedance.radiator_names,
-            impedance.real,
-            impedance.imaginary,
-        )
+        self._draw_curve_state(self.impedance_plot, impedance_state(dataset))
 
     def _update_on_axis_plot(self, dataset: VisualizationProjection) -> None:
-        if dataset.response is None:
-            self.on_axis_plot._draw_empty()
-            return
-        response = dataset.response
-        self.on_axis_plot.update_plot(
-            response.freq_hz,
-            response.angle_deg,
-            response.horizontal_spl_db,
-            response.channel_on_axis_names,
-            response.channel_on_axis_spl_db,
-            response.on_axis_phase_deg,
-            response.channel_on_axis_phase_deg,
-        )
+        self._draw_curve_state(self.on_axis_plot, on_axis_state(dataset))
 
     def _update_real_input_power_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.real_input_power_plot, dataset.real_input_power)
+        self._update_frequency_trace_plot(self.real_input_power_plot, real_input_power_state(dataset))
 
     def _update_interface_radiation_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_radiation_plot, dataset.interface_radiation)
+        self._update_frequency_trace_plot(self.interface_radiation_plot, interface_radiation_state(dataset))
 
     def _update_interface_velocity_plot(self, dataset: VisualizationProjection) -> None:
-        self._update_frequency_trace_plot(self.interface_velocity_plot, dataset.interface_velocity)
+        self._update_frequency_trace_plot(self.interface_velocity_plot, interface_velocity_state(dataset))
 
-    @staticmethod
-    def _update_frequency_trace_plot(canvas, data) -> None:
-        canvas.setEnabled(data is not None)
-        if data is None:
-            if canvas._plot_state is not None:
-                canvas._draw_empty()
-        else:
-            canvas.update_plot(data.freq_hz, data.trace_names, data.values)
+    @classmethod
+    def _update_frequency_trace_plot(cls, canvas, state) -> None:
+        canvas.setEnabled(state is not None)
+        cls._draw_curve_state(canvas, state, only_if_drawn=True)
 
     def _update_electrical_impedance_plot(self, dataset: VisualizationProjection) -> None:
-        impedance = dataset.electrical_impedance
-        if impedance is None:
-            if self.electrical_impedance_plot._plot_state is not None:
-                self.electrical_impedance_plot._draw_empty()
-            return
-        self.electrical_impedance_plot.update_plot(
-            impedance.freq_hz,
-            impedance.channel_names,
-            impedance.magnitude_ohm,
-            impedance.phase_deg,
-        )
+        self._draw_curve_state(self.electrical_impedance_plot, electrical_impedance_state(dataset), only_if_drawn=True)
 
     def _update_group_delay_plot(self, dataset: VisualizationProjection) -> None:
-        group_delay = dataset.group_delay
-        if group_delay is None:
-            if self.group_delay_plot._plot_state is not None:
-                self.group_delay_plot._draw_empty()
-            return
-        self.group_delay_plot.update_plot(
-            group_delay.freq_hz,
-            group_delay.trace_names,
-            group_delay.group_delay_ms,
-        )
+        self._draw_curve_state(self.group_delay_plot, group_delay_state(dataset), only_if_drawn=True)
 
     def _update_excursion_plot(self, dataset: VisualizationProjection) -> None:
-        excursion = dataset.excursion
-        if excursion is None:
-            if self.excursion_plot._plot_state is not None:
-                self.excursion_plot._draw_empty()
-            return
-        self.excursion_plot.update_plot(
-            excursion.freq_hz,
-            excursion.transducer_names,
-            excursion.excursion_mm,
-        )
+        self._draw_curve_state(self.excursion_plot, excursion_state(dataset), only_if_drawn=True)
 
     def _update_max_spl_plot(self, dataset: VisualizationProjection) -> None:
-        maximum = dataset.max_spl
-        if maximum is None:
-            if self.max_spl_plot._plot_state is not None:
-                self.max_spl_plot._draw_empty()
-            return
-        self.max_spl_plot.update_plot(
-            maximum.freq_hz,
-            maximum.channel_names,
-            maximum.spl_db,
-        )
+        self._draw_curve_state(self.max_spl_plot, max_spl_state(dataset), only_if_drawn=True)
+
+    @staticmethod
+    def _draw_curve_state(canvas, state, *, only_if_drawn: bool = False) -> None:
+        """Draw a :mod:`canvas_states` state, or an empty plot without one."""
+        if state is None:
+            canvas.show_empty(only_if_drawn=only_if_drawn)
+        else:
+            canvas.update_plot(*state)
 
     @Slot()
     def calculate_max_spl(self) -> None:
@@ -567,7 +402,7 @@ class PlotPresenterMixin:
             self.show_status("Maximum SPL configuration updated")
             return
         if not session.max_spl_requested:
-            self.max_spl_plot._draw_empty()
+            self.max_spl_plot.show_empty()
             self.set_max_spl_export_available(False)
             self.show_status("Maximum SPL configuration updated; all channels disabled")
             return
@@ -582,7 +417,7 @@ class PlotPresenterMixin:
 
     def _update_spinorama_plot(self, dataset: VisualizationProjection) -> None:
         if dataset.response is None:
-            self.spinorama_plot._draw_empty()
+            self.spinorama_plot.show_empty()
             return
         self.set_spherical_spin_available(dataset.spinorama_spherical is not None)
         self.spinorama_plot.update_curves(self._spinorama_curves_for_projection(dataset))
@@ -609,11 +444,7 @@ class PlotPresenterMixin:
 
     @Slot(bool)
     def set_spherical_spin_enabled(self, _enabled: bool) -> None:
+        self.refresh_overlays()
         dataset = self.prepared_live_dataset()
         if dataset is not None:
             self._update_spinorama_plot(dataset)
-        comparison = self.solve_session.last_completed_visualization
-        if comparison is None:
-            self.spinorama_plot.clear_comparison_plot()
-        else:
-            self.spinorama_plot.set_comparison_curves(self._spinorama_curves_for_projection(comparison))

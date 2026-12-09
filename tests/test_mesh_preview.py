@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
@@ -157,6 +159,39 @@ def test_mesh_preview_constructs_overlay_above_viewer_with_project_collapsed(qap
     assert preview.viewer.parentWidget() is preview.body_tree_overlay.parentWidget()
     assert preview.body_tree_overlay.isWindow()
     assert preview.body_tree_overlay.height() < preview.body_tree_overlay.width()
+    preview.close()
+
+
+def test_mesh_preview_shows_the_observation_plane_message_until_it_is_cleared(qapp, monkeypatch) -> None:
+    class StubViewer(QWidget):
+        def set_background(self, _color) -> None:
+            pass
+
+    class StubObservationPlaneViewport:
+        def __init__(self, *_args) -> None:
+            for name in (
+                "newPlaneRequested",
+                "planeChanged",
+                "propertiesRequested",
+                "deleteRequested",
+                "clipStateChanged",
+                "exteriorFieldRequested",
+            ):
+                setattr(self, name, SimpleNamespace(connect=lambda _slot: None))
+
+    monkeypatch.setattr(mesh_preview_module, "QtInteractor", StubViewer)
+    monkeypatch.setattr(mesh_preview_module, "ObservationPlaneViewport", StubObservationPlaneViewport)
+    monkeypatch.setattr(MeshPreview, "_install_hover_picker", lambda _self: None)
+    preview = MeshPreview()
+    label = preview.observation_plane_message_label
+    assert label.isHidden()
+
+    preview.set_observation_plane_message("Main 'A' is a Compact snapshot without field data.")
+    assert not label.isHidden()
+    assert label.text() == "Main 'A' is a Compact snapshot without field data."
+
+    preview.set_observation_plane_message(None)
+    assert label.isHidden()
     preview.close()
 
 

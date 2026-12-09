@@ -72,6 +72,12 @@ sys.meta_path.insert(0, RejectLegacyAndQt())
 import blab.project.model
 import blab.project.io
 import blab.project.migration
+import blab.project.package
+import blab.snapshots
+import blab.snapshots.model
+import blab.snapshots.restore
+import blab.snapshots.results
+import blab.snapshots.store
 import blab.system_editing
 import blab.solve_results.live_projection
 import blab.headless

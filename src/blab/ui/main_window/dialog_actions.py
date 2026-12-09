@@ -54,8 +54,9 @@ class DialogActionsMixin:
             return
 
         self.live_dataset.set_channel_synthesis(
-            self.channel_configs(),
+            self.displayed_channel_configs(),
             flat_target_reference_angle_deg=self.preferences.horizontal_normalization_angle,
+            flat_target_enabled=self.preferences.normalized_channel_correction,
         )
         raw_balloon = self.live_dataset.as_balloon_raw_bundle()
         if raw_balloon is None:

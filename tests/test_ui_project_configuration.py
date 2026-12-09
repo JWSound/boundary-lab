@@ -84,7 +84,11 @@ def test_presentation_updates_synthesis_and_sampling_confirmation_is_atomic(main
     monkeypatch.setattr(ProjectConfigurationDialog, "exec", presentation)
     window.open_project_configuration()
     confirm.assert_not_called()
-    dataset.set_channel_synthesis.assert_called_once_with(window.channel_configs(), flat_target_reference_angle_deg=30)
+    dataset.set_channel_synthesis.assert_called_once_with(
+        window.channel_configs(),
+        flat_target_reference_angle_deg=30,
+        flat_target_enabled=window.preferences.normalized_channel_correction,
+    )
     window._refresh_channel_responses.assert_called_once()
     assert window.project.project_preferences == replace(initial, horizontal_normalization_angle=30)
 
