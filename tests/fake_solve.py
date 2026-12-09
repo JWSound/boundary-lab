@@ -7,7 +7,7 @@ from time import monotonic
 from types import SimpleNamespace
 
 import numpy as np
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEventLoop, QTimer
 
 from blab.live import LiveSolveDataset
 from blab.physical_model import PhysicalSolveKind
@@ -83,11 +83,24 @@ def drop_previous_snapshot(window) -> None:
             window.snapshots.delete(entry.id)
 
 
+def wait_until(predicate, *, timeout_s: float) -> None:
+    """Process events until ``predicate()`` holds, asserting it does within ``timeout_s``.
+
+    Polls with a QEventLoop rather than ``QTest.qWait``: PySide6's qWait keeps the GIL while it sleeps, so a
+    background job only runs between polls and a 4 ms package read takes about a second, or past the
+    timeout on a loaded machine.
+    """
+
+    deadline = monotonic() + timeout_s
+    while not predicate() and monotonic() < deadline:
+        loop = QEventLoop()
+        QTimer.singleShot(10, loop.quit)
+        loop.exec()
+    assert predicate()
+
+
 def open_project(window, path, *, timeout_s: float = 5.0) -> None:
     """Open a project the way the File menu does and wait until its background read has been applied."""
 
     window.project_workflow.open_recent_project(path)
-    deadline = monotonic() + timeout_s
-    while window.preparations.active and monotonic() < deadline:
-        QTest.qWait(10)
-    assert not window.preparations.active
+    wait_until(lambda: not window.preparations.active, timeout_s=timeout_s)
