@@ -69,7 +69,7 @@ def evaluate_bem_field(
         quantities = capabilities.get(bem_backend, []) if isinstance(capabilities, dict) else []
         if not isinstance(quantities, list) or "pressure_gradient_v1" not in quantities:
             raise RuntimeError(
-                "The running BEAT Engine does not support exterior velocity or flow arrows. "
+                f"The running BEAT Engine does not support exterior velocity or flow arrows on {bem_backend}. "
                 "Use the matching engine with pressure-gradient support and restart Boundary Lab."
             )
     with tempfile.TemporaryDirectory(prefix="blab-bem-field-") as temp_dir:
@@ -128,8 +128,6 @@ def _validated_evaluation_request(
     coordinate_dtype = np.float64 if request.pressure_gradient else np.float32
     points = np.asarray(request.points_m, dtype=coordinate_dtype)
     boundary_points = np.asarray(request.boundary_points_m, dtype=coordinate_dtype)
-    if request.pressure_gradient and backend_id not in {"beat_cpu", "beat_cuda", "beat_rocm"}:
-        raise ValueError("BEM pressure gradients require BEAT CPU, CUDA, or ROCm.")
     triangles = np.asarray(request.boundary_triangles, dtype=np.int64)
     pressure = np.asarray(request.boundary_pressure)
     normal = np.asarray(request.boundary_normal_derivative)
