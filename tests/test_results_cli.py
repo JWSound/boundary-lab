@@ -170,9 +170,7 @@ def test_read_only_query_and_synthesis(run, capsys):
 def test_saved_peq_reweights_channel_without_changing_basis(run, capsys):
     project_file = run / "project.json"
     project = json.loads(project_file.read_text())
-    project["channel_config_by_name"]["woofer"]["peq"] = [
-        {"frequency_hz": 100, "q": 2, "gain_db": 6, "enabled": True}
-    ]
+    project["channel_config_by_name"]["woofer"]["peq"] = [{"frequency_hz": 100, "q": 2, "gain_db": 6, "enabled": True}]
     project_file.write_text(json.dumps(project))
     args = ["results", "query", str(run), HORIZONTAL_POLAR_PRESSURE_ID, "--index", "observation", "1"]
     main([*args, "--response", "system"])
