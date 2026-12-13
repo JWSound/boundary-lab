@@ -16,7 +16,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from blab.config import ChannelConfig, CrossoverConfig, normalize_symmetry
+from blab.config import ChannelConfig, CrossoverConfig, normalize_symmetry, parse_peq
 from blab.defaults import DEFAULT_SOUND_SPEED_M_PER_S
 from blab.mesh_data import MeshData
 from blab.physical_model import (
@@ -371,6 +371,7 @@ def apply_configuration_patch(
 
 
 def _validate_channel(name: str, raw: dict) -> None:
+    parse_peq(raw.get("peq", []))
     for key in ("voltage_v", "level_db", "delay_ms"):
         value = raw.get(key, getattr(ChannelConfig(name), key))
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
