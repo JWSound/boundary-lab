@@ -1,7 +1,49 @@
 import meshio
 import numpy as np
 
-from blab.mesh_clean import clean_mesh, stitch_meshes
+from blab.mesh_clean import _can_move_seam, _matching_seam_vertices, _StitchPath, clean_mesh, stitch_meshes
+
+
+def test_stitch_offset_quarter_rims_without_splitting() -> None:
+    theta = np.linspace(0, np.pi / 2, 17)
+    lower = np.column_stack((138.13 * np.cos(theta), 91.932 * np.sin(theta), np.zeros(17)))
+    upper = np.column_stack((137.039 * np.cos(theta), 91.943 * np.sin(theta), np.zeros(17)))
+    lower[-1, 0] = upper[-1, 0] = 0
+
+    def fan(rim, z):
+        return meshio.Mesh(
+            points=np.vstack((rim, [0, 0, z])),
+            cells=[("triangle", np.array([[17, i, i + 1] for i in range(16)]))],
+        )
+
+    meshes = (fan(lower, -10), fan(upper[::-1], 10))
+    for pair in (meshes, meshes[::-1]):
+        stitched, result = stitch_meshes(pair, stitch_tol=3, ignored_boundary_axes=("x", "y"))
+        assert result.seam_vertices == 17
+        assert result.split_boundary_edges == result.split_triangles == 0
+        assert result.after.triangles == 32
+        assert result.after.boundary_edges == 4
+        assert result.after.nonmanifold_edges == result.after.degenerate_faces == 0
+        seam = stitched.points[stitched.points[:, 2] == 0]
+        np.testing.assert_allclose(seam[np.argsort(seam[:, 1])], (lower + upper) / 2)
+    np.testing.assert_array_equal(meshes[0].points[:-1], lower)
+
+
+def test_seam_match_requires_unique_ordered_pairs_within_tolerance() -> None:
+    square = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
+    points = np.vstack((square, square + [0, 0, 0.1]))
+    loop = _StitchPath([0, 1, 2, 3], True)
+    reversed_loop = _StitchPath([6, 5, 4, 7], True)
+    np.testing.assert_array_equal(_matching_seam_vertices(points, loop, reversed_loop, 0.2), [4, 5, 6, 7])
+    assert _matching_seam_vertices(points, loop, reversed_loop, 0.05) is None
+    assert _matching_seam_vertices(points, loop, _StitchPath([4, 6, 5, 7], True), 0.2) is None
+    points[4, 0] = 0.5
+    assert _matching_seam_vertices(points, loop, reversed_loop, 1) is None
+
+
+def test_seam_midpoint_must_not_flip_incident_triangle() -> None:
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.4, 0.0]])
+    assert not _can_move_seam(points, np.array([[0, 1, 2]]), np.array([[0], [3]]), np.array([[0, 0.2, 0]]), 0)
 
 
 def test_clean_mesh_mirrors_across_x_and_preserves_surface_tags() -> None:
