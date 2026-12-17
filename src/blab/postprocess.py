@@ -185,6 +185,28 @@ def _interpolate_isobar_heatmap(
     target_angles = np.linspace(angles_deg.min(), angles_deg.max(), angle_samples or angles_deg.size)
     target_log_freqs = np.linspace(log_freqs.min(), log_freqs.max(), freq_samples or freqs.size)
 
+    # The display samples a Cartesian grid. Locate each target coordinate
+    # once per axis and reuse its weights for every row or column.
+    if (
+        np.all(np.diff(angles_deg) > 0)
+        and np.all(np.diff(log_freqs) > 0)
+        and np.isfinite(log_freqs).all()
+        and np.isfinite(angles_deg).all()
+        and np.isfinite(spl_matrix).all()
+    ):
+
+        def intervals(axis, target):
+            axis = axis.astype(np.float64, copy=False)
+            upper = np.clip(np.searchsorted(axis, target, side="right"), 1, len(axis) - 1)
+            fraction = (target - axis[upper - 1]) / (axis[upper] - axis[upper - 1])
+            return upper, fraction
+
+        ai, aw = intervals(angles_deg, target_angles)
+        fi, fw = intervals(log_freqs, target_log_freqs)
+        by_frequency = (1 - fw) * spl_matrix[:, fi - 1] + fw * spl_matrix[:, fi]
+        spl_interp = (1 - aw[:, None]) * by_frequency[ai - 1] + aw[:, None] * by_frequency[ai]
+        return target_angles, np.power(10.0, target_log_freqs), spl_interp.astype(np.float32)
+
     interpolator = RegularGridInterpolator(
         (angles_deg, log_freqs),
         spl_matrix,
