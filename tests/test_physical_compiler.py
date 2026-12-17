@@ -13,6 +13,7 @@ from beat_engine import beat_contract
 from blab.acoustic_impedance import normalization_records
 from blab.acoustic_materials import miki_wall_impedance_parameters
 from blab.config import ChannelConfig, MeshConfig, RadiatorConfig, SimulationConfig
+from blab.headless import HeadlessProject, HeadlessSolveSpec, prepare_headless_solve
 from blab.interface_conform import conform_bem_interface_to_fem
 from blab.physical_compiler import PhysicalModelCompileError, PhysicalSystemCompiler
 from blab.physical_model import (
@@ -33,6 +34,9 @@ from blab.physical_model import (
     physical_system_from_dict,
     physical_system_to_dict,
 )
+from blab.project.model import ProjectPreferencesState
+from blab.solve_results import RADIATION_IMPEDANCE_ID, RADIATOR_DOMAIN_ID
+from blab.solve_results.live_projection import LiveResultProjector
 from blab.solvers.base import SolveRequest
 from blab.solvers.beat_engine_backend import (
     DEFAULT_BEAT_ENGINE_CUDA_PROJECT,
@@ -58,6 +62,7 @@ from blab.system_contract import (
     system_solve_request_from_dict,
     system_solve_request_to_dict,
 )
+from blab.system_solve import canonicalize_observation_result, prepare_system_solve
 from repo_paths import REPO_ROOT
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -2515,3 +2520,96 @@ def test_compiler_rejects_ineligible_thermoviscous_wall(ineligible) -> None:
         configured = replace(configured, components=(replace(system.components[0], boundary_ids=(wall.id,)),))
     with pytest.raises(PhysicalModelCompileError, match="thermoviscous wall losses require"):
         PhysicalSystemCompiler().compile(configured)
+
+
+def _exterior_driver_system():
+    system = _exterior_fixture_system()
+    driver = replace(
+        system.components[0],
+        kind=ComponentKind.ELECTRODYNAMIC_TRANSDUCER,
+        parameters=_electrodynamic_fixture_system().components[0].parameters,
+    )
+    port = replace(system.excitation_ports[0], kind=ExcitationPortKind.VOLTAGE)
+    return replace(system, components=(driver,), excitation_ports=(port,))
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_exterior_driver_with_prescribed_source_and_reversed_ports(subset):
+    system = _exterior_driver_system()
+    wall, piston = system.boundaries
+    (driver,) = system.components
+    (voltage,) = system.excitation_ports
+    source = replace(_exterior_fixture_system().components[0], id="wall", boundary_ids=(wall.id,), parameters={})
+    velocity = replace(voltage, id="wall-port", component_id=source.id, kind=ExcitationPortKind.NORMAL_VELOCITY)
+    system = replace(
+        system,
+        boundaries=(replace(wall, kind=BoundaryKind.MOVING), piston),
+        components=(driver, source),
+        excitation_ports=(velocity, voltage),
+    )
+    project = HeadlessProject(Path("test.blab.json"), {}, system, ProjectPreferencesState(), "off", {})
+    spec = HeadlessSolveSpec(frequencies_hz=(100.0,), excitation_port_ids=(voltage.id,) if subset else None)
+    prepared = prepare_headless_solve(project, spec, backend_id="beat_cpu")
+    request = system_solve_request_from_dict(system_solve_request_to_dict(prepared.request))
+    assert request.compiled_system.contract_version == 3
+    ids = [driver.id] if subset else [driver.id, source.id]
+    domain = next(d for d in prepared.result_domains if d.id == RADIATOR_DOMAIN_ID)
+    assert domain.coordinates["component_id"].tolist() == ids
+    matrix = np.array([[1 + 2j, 3j], [3j, 4 + 5j]])[: len(ids), : len(ids)]
+    quantity = QuantityResult(
+        RADIATION_IMPEDANCE_ID,
+        "radiation_impedance_matrix",
+        "N*s/m",
+        matrix,
+        axes=("receiver_component", "source_component"),
+        metadata={"component_ids": ids},
+    )
+    raw = SystemFrequencyResult(100.0, (quantity,), request.excitation_port_ids)
+    result = canonicalize_observation_result(prepared, raw)
+    assert result.quantities[0].axes == ("radiator",)
+    np.testing.assert_array_equal(result.quantities[0].values, matrix.diagonal())
+    assert canonicalize_observation_result(prepared, result) is result
+    if not subset:
+        np.testing.assert_array_equal(LiveResultProjector(prepared)._impedance_values(result), [[4, 5], [1, 2]])
+    with pytest.raises(ValueError, match="component order"):
+        canonicalize_observation_result(prepared, replace(raw, quantities=(replace(quantity, metadata={}),)))
+
+
+@pytest.mark.skipif(os.environ.get("BLAB_RUN_COUPLED_REFERENCE") != "1", reason="Requires Julia CPU worker")
+def test_exterior_sealed_driver_voltage_and_force_balance():
+    system = _exterior_driver_system()
+    (driver,) = system.components
+    parameters = dict(
+        driver.parameters,
+        lumped_sealed_rear_chamber={
+            "enabled": True,
+            "volume_m3": 0.005,
+            "projected_area_m2": 0.01,
+        },
+    )
+    system = replace(system, components=(replace(driver, parameters=parameters),))
+    prepared = prepare_system_solve(
+        system,
+        freq_min_hz=100.0,
+        freq_max_hz=100.0,
+        freq_count=1,
+        observation_distance_m=2.0,
+        polar_angle_step_deg=90.0,
+    )
+    session = CoupledProductionBackend(bem_backend="cpu", persistent_worker=False).create_system_session(
+        prepared.request
+    )
+    (raw,) = session.solve_stream()
+    result = canonicalize_observation_result(prepared, raw)
+    values = {q.quantity: q.values for q in result.quantities}
+    v = values["diaphragm_velocity"].item()
+    i = values["voice_coil_current"].item()
+    radiation = values["radiation_impedance"].item()
+    area = normalization_records(prepared.request.compiled_system.metadata)[driver.id].effective_area_m2
+    air = system.regions[0]
+    jw = 2j * np.pi * result.freq_hz
+    chamber = air.density_kg_per_m3 * air.sound_speed_m_per_s**2 * area**2 / (jw * 0.005)
+    mechanical = 1 + jw * 0.015 + 1 / (jw * 0.0005)
+    assert (mechanical + chamber + radiation) * v == pytest.approx(7 * i, rel=1e-5)
+    assert (6 + jw * 0.0005) * i + 7 * v == pytest.approx(DEFAULT_TRANSDUCER_REFERENCE_VOLTAGE_V, rel=1e-5)
+    assert np.any(np.abs(values["exterior_pressure"]) > 0)

@@ -34,6 +34,7 @@ from blab.config import normalize_symmetry
 from blab.fem_topology import selected_volume_surface_tags
 from blab.interface_conform import InterfaceConformError, build_conforming_interface_map
 from blab.mesh_data import read_resource_mesh
+from blab.mesh_topology import validate_transducer_surface
 from blab.physical_model import (
     PHYSICAL_MODEL_VERSION,
     AcousticRegion,
@@ -93,6 +94,14 @@ class PhysicalSystemCompiler:
         compiled_components, impedance_normalization = self._compile_components(system, symmetry)
 
         self._validate_boundary_coverage(compiled_regions, compiled_boundaries, meshes_by_id)
+        contract_version = self._contract_version(system, compiled_components)
+        if contract_version == 3:
+            for mesh_id in compiled_regions[0].mesh_ids:
+                resource = meshes_by_id[mesh_id]
+                try:
+                    validate_transducer_surface(self._transformed_mesh(resource, symmetry_mode=symmetry), symmetry)
+                except ValueError as exc:
+                    raise PhysicalModelCompileError(f"Mesh '{resource.name}': {exc}") from exc
         compiled_interfaces = tuple(
             self._compile_interface(
                 interface,
@@ -119,14 +128,22 @@ class PhysicalSystemCompiler:
             assumptions=self._assumptions(system),
             source_model_version=system.model_version,
             metadata=metadata,
-            contract_version=2
-            if any(
-                component.kind == ComponentKind.IDEAL_VELOCITY_SOURCE
-                and component.parameters.get("motion_profile") == "rigid_translation"
-                for component in compiled_components
-            )
-            else 1,
+            contract_version=contract_version,
         )
+
+    @staticmethod
+    def _contract_version(system, components) -> int:
+        if not any(region.kind == AcousticRegionKind.BOUNDED_AIR for region in system.regions) and any(
+            component.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER for component in components
+        ):
+            return 3
+        if any(
+            component.kind == ComponentKind.IDEAL_VELOCITY_SOURCE
+            and component.parameters.get("motion_profile") == "rigid_translation"
+            for component in components
+        ):
+            return 2
+        return 1
 
     def _compile_components(
         self,

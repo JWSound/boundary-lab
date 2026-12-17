@@ -524,6 +524,11 @@ def validate_coupled_capabilities(request: SystemSolveRequest) -> None:
         loss_factor = region_bulk_loss_factor(region.loss_model)
         if region.kind != AcousticRegionKind.BOUNDED_AIR and loss_factor != 0.0:
             raise ValueError(f"FEM bulk loss on '{region.id}' requires a bounded acoustic region.")
+    _validate_bem_components(system, symmetry_mode, symmetry_factors[symmetry_mode], coupled=True)
+
+
+def _validate_bem_components(system, symmetry_mode, symmetry_factor, *, coupled: bool):
+    label = "Coupled" if coupled else "Exterior"
     supported_component_kinds = {
         ComponentKind.IDEAL_VELOCITY_SOURCE,
         ComponentKind.ELECTRODYNAMIC_TRANSDUCER,
@@ -533,7 +538,7 @@ def validate_coupled_capabilities(request: SystemSolveRequest) -> None:
     ]
     if unsupported_components:
         raise ValueError(
-            "Coupled solver supports prescribed-velocity and linear electrodynamic components; unsupported: "
+            f"{label} solver supports prescribed-velocity and linear electrodynamic components; unsupported: "
             + ", ".join(unsupported_components)
         )
     for component in system.components:
@@ -541,14 +546,17 @@ def validate_coupled_capabilities(request: SystemSolveRequest) -> None:
         if component.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER:
             _validate_electrodynamic_component(
                 component,
-                symmetry_factor=symmetry_factors[symmetry_mode],
+                symmetry_factor=symmetry_factor,
                 active_symmetry_axes=(
                     () if symmetry_mode in {"off", "ground"} else ("x",) if symmetry_mode == "x" else ("x", "y")
                 ),
             )
             continue
         prescribed_source_parameters(
-            component.parameters, symmetry="off" if symmetry_mode == "ground" else symmetry_mode, coupled=True
+            component.parameters,
+            symmetry="off" if symmetry_mode == "ground" else symmetry_mode,
+            coupled=coupled,
+            exterior=not coupled,
         )
     components_by_id = {component.id: component for component in system.components}
     unsupported_ports = []
@@ -563,7 +571,7 @@ def validate_coupled_capabilities(request: SystemSolveRequest) -> None:
             unsupported_ports.append(port.id)
     if unsupported_ports:
         raise ValueError(
-            "Coupled solver received excitation ports incompatible with their components: "
+            f"{label} solver received excitation ports incompatible with their components: "
             + ", ".join(unsupported_ports)
         )
 
@@ -755,32 +763,18 @@ def validate_exterior_capabilities(request: SystemSolveRequest) -> None:
     ]
     if unsupported_boundaries:
         raise ValueError(
-            "Exterior solver supports rigid and prescribed-moving boundaries only: " + ", ".join(unsupported_boundaries)
+            "Exterior solver supports rigid and moving boundaries only: " + ", ".join(unsupported_boundaries)
         )
     parameterized_boundaries = [boundary.id for boundary in system.boundaries if boundary.parameters]
     if parameterized_boundaries:
         raise ValueError(
             "Exterior solver does not support boundary parameters on: " + ", ".join(parameterized_boundaries)
         )
-    unsupported_components = [
-        component.id for component in system.components if component.kind != ComponentKind.IDEAL_VELOCITY_SOURCE
-    ]
-    if unsupported_components:
-        raise ValueError(
-            "Exterior solver supports prescribed-velocity components only: " + ", ".join(unsupported_components)
-        )
-    for component in system.components:
-        _validate_boundary_motion_weights(component)
-        prescribed_source_parameters(component.parameters, symmetry=requested_symmetry)
-    components_by_id = {component.id: component for component in system.components}
-    incompatible_ports = [
-        port.id
-        for port in system.excitation_ports
-        if port.kind != ExcitationPortKind.NORMAL_VELOCITY
-        or components_by_id[port.component_id].kind != ComponentKind.IDEAL_VELOCITY_SOURCE
-    ]
-    if incompatible_ports:
-        raise ValueError("Exterior solver received incompatible excitation ports: " + ", ".join(incompatible_ports))
+    if system.contract_version != 3 and any(
+        component.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER for component in system.components
+    ):
+        raise ValueError("Exterior transducers require compiled system contract version 3.")
+    _validate_bem_components(system, requested_symmetry, {"off": 1, "x": 2, "xy": 4}[requested_symmetry], coupled=False)
     lossy_regions = [region.id for region in system.regions if region.loss_model]
     if lossy_regions:
         raise ValueError("Exterior solver does not support region loss models on: " + ", ".join(lossy_regions))

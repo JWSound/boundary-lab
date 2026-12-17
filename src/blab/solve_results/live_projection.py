@@ -140,6 +140,12 @@ class LiveResultProjector:
         values = np.asarray(quantity.values, dtype=np.complex64)
         if values.shape != (self.prepared.excitation_component_names.size,):
             raise ValueError("Radiation impedance does not align with the physical components.")
+        if "component_ids" in quantity.metadata:
+            # Radiation rows follow components, while live plots follow ports.
+            by_component = dict(zip(quantity.metadata["component_ids"], values, strict=True))
+            system = self.prepared.request.compiled_system
+            by_port = {p.id: p.component_id for p in system.excitation_ports}
+            values = np.asarray([by_component[by_port[p]] for p in self.prepared.request.excitation_port_ids])
         display_values = solver_to_standard_phasor(values)
         return np.column_stack((display_values.real, display_values.imag)).astype(
             np.float32,

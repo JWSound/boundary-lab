@@ -31,6 +31,7 @@ from blab.solve_results import (
     FEM_NODAL_PRESSURE_ID,
     FEM_VOLUME_DOMAIN_ID,
     HORIZONTAL_POLAR_DOMAIN_ID,
+    RADIATOR_DOMAIN_ID,
     SPHERE_DOMAIN_ID,
     VERTICAL_POLAR_DOMAIN_ID,
     ResultDomain,
@@ -51,6 +52,7 @@ from blab.system_contract import (
 from blab.system_solve import (
     PreparedSystemSolve,
     canonicalize_observation_result,
+    exterior_radiator_domain,
     prepare_system_solve,
 )
 
@@ -341,6 +343,11 @@ def prepare_headless_solve(
     unknown_ids = [value for value in excitation_ids if value not in available_ids]
     if unknown_ids:
         raise ValueError("Unknown excitation port ids: " + ", ".join(unknown_ids))
+    if spec.excitation_port_ids and any(output.quantity == "radiation_impedance_matrix" for output in outputs):
+        domains = [
+            exterior_radiator_domain(request.compiled_system, excitation_ids) if d.id == RADIATOR_DOMAIN_ID else d
+            for d in domains
+        ]
     options = dict(request.solver_options)
     option_overrides = dict(spec.solver_options or {})
     requested_symmetry = option_overrides.get("symmetry")

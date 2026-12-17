@@ -205,7 +205,11 @@ absolute projected face areas with the same weights and physical symmetry
 copies. Tangential motion with zero projected area can still be solved, but
 normalized impedance is unavailable. For electrodynamic transducers, it is the average projected
 area of the two diaphragm sides; Boundary Lab warns before solving if those
-areas differ by more than 10%. Coupled FEM-BEM solves report each transducer's
+areas differ by more than 10%. Exterior-only solves show the exterior
+radiation self impedance for each component with all other motions held at zero.
+A sealed rear chamber affects velocity, current and pressure. Its compliance
+is excluded from this exterior radiation trace.
+Coupled FEM-BEM solves report each transducer's
 net acoustic self load, including its interior and exterior loading; the other
 transducer velocities are mathematically held at zero when each self trace is
 recovered. Real and imaginary traces can be hidden together per component with
@@ -413,9 +417,19 @@ New projects enable **Stitch exterior region meshes** for adjoining parts of one
 continuous surface. The adjacent **Stitch tolerance** sets the maximum joining
 distance in millimeters. Turn stitching off for disconnected closed bodies.
 
-An exterior-only system supports prescribed-velocity components. Interior and
-coupled systems also support linear electrodynamic components. The Interfaces
-tab is enabled only when both bounded and unbounded regions exist.
+Exterior, interior and coupled systems support prescribed velocity, linear
+electrodynamic transducers, or a mix of both. The Interfaces tab is enabled
+only when both bounded and unbounded regions exist.
+
+For a voltage-driven exterior solve, assign the diaphragm surfaces to
+**Moving**, choose **Electrodynamic Transducer**, and set the piston axis and
+driver parameters using dry moving mass (Mmd). Enable the lumped sealed rear
+chamber to model a closed air volume. Use a bounded FEM region when you need
+internal pressure or enclosure modes.
+
+Exterior transducers require closed solids with consistently outward-facing
+triangles. Leave mirror-plane seams open and remove caps on active symmetry
+planes. An open, two-sided diaphragm sheet is unsupported.
 
 ### Boundaries
 

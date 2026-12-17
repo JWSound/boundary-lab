@@ -21,8 +21,8 @@ allows up to fifteen minutes for a fresh GPU compiler cache and is cancelled whe
 the window closes. Metal worker startup uses the same budget; CPU worker startup
 is unchanged. No setup wizard, confirmation, or success notification is shown.
 
-The pinned engine does not support exterior electrodynamic-transducer requests
-on Metal; select CPU for those projects. Coupled FEM-BEM-LEM and exterior ideal
+The pinned engine supports exterior electrodynamic transducers on Metal with
+Float32 BEM assembly. Coupled FEM-BEM-LEM and exterior ideal
 velocity sources are included in Metal qualification. GPU assembly uses Float32;
 CPU remains available for workloads requiring Float64. Users do not need to install
 Julia, GPU packages, or a separate SDK.

@@ -4,7 +4,7 @@ Boundary Lab is a frequency-domain linear-acoustics application for predicting
 loudspeaker radiation and internal acoustic loading. It supports three
 physical-system topologies:
 
-- an unbounded exterior region only, solved with BEM;
+- an unbounded exterior region only, solved with BEM and optional lumped transducers;
 - one or more bounded tetrahedral air regions only, solved with sparse FEM;
 - one or more bounded tetrahedral air regions coupled to an unbounded exterior
   BEM region, with optional lumped electrodynamic transducer equations.
@@ -32,8 +32,7 @@ The UI defaults every surface to Rigid and does not provide an unassigned or
 unused state. This prevents an omitted assignment from silently behaving as an
 opening.
 
-An exterior-only model accepts prescribed-velocity components. Interior and
-coupled models may use prescribed-velocity components, linear electrodynamic
+Exterior, interior and coupled models may use prescribed-velocity components, linear electrodynamic
 transducers, or both. A component can own several moving surface groups, and
 each group can have a relative velocity weight. This supports idealized motion
 profiles such as a dome and surround moving at different amplitudes.
@@ -43,6 +42,12 @@ Electrodynamic components use a canonical 2.83 V basis and a single rigid-body
 translation degree of freedom with direct Re, Le, Bl, Mmd, Cms, and Rms
 parameters. Their front and rear acoustic surfaces may belong to different
 regions and do not need matching meshes.
+
+In exterior-only solves, BEAT computes a unit-motion radiation matrix and
+solves for the driver velocities and currents with mutual loading. Each
+voltage excitation holds the other voltage ports at zero volts, so the
+undriven diaphragms can move. Prescribed sources hold their specified motion.
+A lumped sealed chamber adds rear compliance without resolving an interior field.
 
 The electrodynamic model includes linear motor force, back EMF, mechanical
 mass, compliance, damping, voice-coil inductance, and reciprocal acoustic
