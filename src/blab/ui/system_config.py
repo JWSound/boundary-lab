@@ -1886,15 +1886,6 @@ class SystemConfigDialog(QDialog):
             for component in components
         ):
             raise ValueError("Axial prescribed-velocity sources require an exterior BEM or coupled FEM/BEM system.")
-        if not any(region.kind == AcousticRegionKind.BOUNDED_AIR for region in regions):
-            unsupported = [
-                component.name for component in components if component.kind != ComponentKind.IDEAL_VELOCITY_SOURCE
-            ]
-            if unsupported:
-                raise ValueError(
-                    "Exterior-only systems currently support prescribed-velocity components only: "
-                    + ", ".join(unsupported)
-                )
         self._collected_component_channels = component_channels
         moving_ids = {boundary.id for boundary in boundaries if boundary.kind == BoundaryKind.MOVING}
         owned_ids = {boundary_id for component in components for boundary_id in component.boundary_ids}

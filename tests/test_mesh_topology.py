@@ -2,9 +2,14 @@ from pathlib import Path
 
 import meshio
 import numpy as np
+import pytest
 
 from blab.config import MeshConfig
-from blab.mesh_topology import analyze_exterior_mesh_topology, exterior_mesh_topology_warning_text
+from blab.mesh_topology import (
+    analyze_exterior_mesh_topology,
+    exterior_mesh_topology_warning_text,
+    validate_transducer_surface,
+)
 
 
 def _write_surface(path: Path, points: np.ndarray, triangles: np.ndarray) -> None:
@@ -126,3 +131,26 @@ def test_separate_solver_meshes_are_not_welded_by_coordinate(tmp_path: Path) -> 
     warning = exterior_mesh_topology_warning_text(report)
     assert "Open edges: 6" in warning
     assert "highlighted red in the mesh preview pane" in warning
+
+
+def test_exterior_driver_surface_requires_outward_shells_except_mirror_seams():
+    points, faces = _tetrahedron_surface()
+
+    def check(triangles, symmetry="off"):
+        validate_transducer_surface(meshio.Mesh(points, [("triangle", triangles)]), symmetry)
+
+    check(faces)
+    check(faces[1:], "x")
+    with pytest.raises(ValueError, match="symmetry plane"):
+        check(faces, "x")
+    with pytest.raises(ValueError, match="closed manifold"):
+        check(faces[1:])
+    with pytest.raises(ValueError, match="consistent triangle"):
+        check(np.vstack([faces[0, ::-1], faces[1:]]))
+    with pytest.raises(ValueError, match="outward"):
+        check(faces[:, ::-1])
+    with pytest.raises(ValueError, match="outward"):
+        validate_transducer_surface(
+            meshio.Mesh(np.vstack([points, points + 3]), [("triangle", np.vstack([faces, faces[:, ::-1] + 4]))]),
+            "off",
+        )

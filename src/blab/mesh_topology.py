@@ -136,6 +136,41 @@ def _triangle_connectivity(mesh: meshio.Mesh) -> np.ndarray:
     return triangles
 
 
+def validate_transducer_surface(mesh: meshio.Mesh, symmetry: str) -> None:
+    """Check each connected solid on the transformed, symmetry-snapped BEM mesh."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    faces = _triangle_connectivity(mesh)
+    points = np.asarray(mesh.points, dtype=float)
+    axes = _SYMMETRY_AXES[symmetry]
+    for axis in axes:
+        if np.any(np.all(points[faces, axis] == 0, axis=1)):
+            raise ValueError("Remove faces lying on a symmetry plane for exterior transducers.")
+
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    undirected, inverse, counts = np.unique(np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True)
+    openings, _ = _exclude_symmetry_plane_edges(points, undirected[counts == 1], symmetry)
+    if len(openings) or np.any(counts > 2):
+        raise ValueError("Exterior transducers require closed manifold BEM surfaces.")
+    # Pair opposite directed edges and use their face indices to find shells.
+    order = np.argsort(inverse.ravel())
+    pairs = order[np.repeat(counts == 2, counts)].reshape(-1, 2)
+    if not np.array_equal(edges[pairs[:, 0]], edges[pairs[:, 1], ::-1]):
+        raise ValueError("Exterior transducers require consistent triangle winding.")
+    n = len(faces)
+    adjacency = coo_matrix((np.ones(len(pairs)), (pairs % n).T), shape=(n, n))
+    _, labels = connected_components(adjacency, directed=False)
+    # A local origin on all mirror planes makes virtual caps contribute zero.
+    first = np.unique(labels, return_index=True)[1]
+    origins = points[faces[first, 0]].copy()
+    origins[:, axes] = 0
+    a, b, c = (points[indices] - origins[labels] for indices in faces.T)
+    volumes = np.bincount(labels, weights=np.einsum("ij,ij->i", a, np.cross(b, c)))
+    if not np.all(volumes > 0):
+        raise ValueError("Exterior transducers require outward-wound BEM solids with positive volume.")
+
+
 def _edge_incidence(triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     edges = np.sort(
         np.vstack(
@@ -179,4 +214,5 @@ __all__ = [
     "MeshTopologyIssue",
     "analyze_exterior_mesh_topology",
     "exterior_mesh_topology_warning_text",
+    "validate_transducer_surface",
 ]

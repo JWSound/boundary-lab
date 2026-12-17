@@ -165,18 +165,7 @@ def prepare_system_solve(
         observation_domains = []
         result_domains = []
     if solve_kind == PhysicalSolveKind.EXTERIOR_BEM:
-        result_domains.append(
-            ResultDomain(
-                id=RADIATOR_DOMAIN_ID,
-                kind="component_collection",
-                dimensions=("radiator",),
-                coordinates={
-                    "component_id": np.asarray([component.id for component in compiled.components]),
-                    "name": np.asarray([component.name for component in compiled.components]),
-                }
-                | _impedance_area_coordinates(compiled.components, impedance_normalization),
-            )
-        )
+        result_domains.append(exterior_radiator_domain(compiled, [p.id for p in compiled.excitation_ports]))
     sphere_metadata = None
     if spherical_sampling_enabled and has_exterior:
         sphere, sphere_metadata = _fibonacci_sphere_points(
@@ -206,7 +195,7 @@ def prepare_system_solve(
     components = {component.id: component for component in compiled.components}
     port_ids = tuple(port.id for port in compiled.excitation_ports)
     if not port_ids:
-        raise ValueError("Add at least one prescribed-velocity component before solving.")
+        raise ValueError("Add at least one source component before solving.")
     channel_names = []
     component_names = []
     channel_by_component = component_channel_by_id or {}
@@ -231,11 +220,12 @@ def prepare_system_solve(
             )
         )
     if solve_kind == PhysicalSolveKind.EXTERIOR_BEM:
+        matrix = any(c.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER for c in compiled.components)
         outputs.append(
             OutputRequest(
                 id=RADIATION_IMPEDANCE_ID,
-                quantity="radiation_impedance",
-                target_ids=(RADIATOR_DOMAIN_ID,),
+                quantity="radiation_impedance_matrix" if matrix else "radiation_impedance",
+                target_ids=() if matrix else (RADIATOR_DOMAIN_ID,),
             )
         )
     retain_interior_field = solve_kind == PhysicalSolveKind.INTERIOR_FEM or any(
@@ -389,6 +379,22 @@ def prepare_system_solve(
     )
 
 
+def exterior_radiator_domain(compiled, port_ids) -> ResultDomain:
+    """BEAT solves every driver but only requested ideal motion columns."""
+    driven = {port.component_id for port in compiled.excitation_ports if port.id in port_ids}
+    components = [c for c in compiled.components if c.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER or c.id in driven]
+    return ResultDomain(
+        id=RADIATOR_DOMAIN_ID,
+        kind="component_collection",
+        dimensions=("radiator",),
+        coordinates={
+            "component_id": np.asarray([c.id for c in components]),
+            "name": np.asarray([c.name for c in components]),
+        }
+        | _impedance_area_coordinates(components, normalization_records(compiled.metadata)),
+    )
+
+
 def _impedance_area_coordinates(components, records) -> dict[str, np.ndarray]:
     if not components or any(component.id not in records for component in components):
         return {}
@@ -432,6 +438,8 @@ def supports_exterior_system_protocol(
     if any(region.loss_model for region in system.regions):
         return False
     for component in system.components:
+        if component.kind == ComponentKind.ELECTRODYNAMIC_TRANSDUCER:
+            continue
         if component.kind != ComponentKind.IDEAL_VELOCITY_SOURCE:
             return False
         try:
@@ -445,8 +453,32 @@ def canonicalize_observation_result(
     prepared: PreparedSystemSolve,
     result: SystemFrequencyResult,
 ) -> SystemFrequencyResult:
-    """Split a compact exterior-pressure block into named observation quantities."""
+    """Convert BEAT pressure blocks and radiation matrices to application quantities."""
 
+    # The legacy exterior output skips voltage-driven radiators. For a LEM
+    # solve extract self loads from the unit-motion matrix, independent of
+    # the subset of voltage ports driven and of any lumped rear chamber.
+    for item in result.quantities:
+        if item.id != RADIATION_IMPEDANCE_ID or item.quantity != "radiation_impedance_matrix":
+            continue
+        domain = next(d for d in prepared.result_domains if d.id == RADIATOR_DOMAIN_ID)
+        ids = domain.coordinates["component_id"].tolist()
+        matrix = np.asarray(item.values)
+        if (
+            item.axes != ("receiver_component", "source_component")
+            or matrix.shape != (len(ids), len(ids))
+            or list(item.metadata.get("component_ids", ())) != ids
+        ):
+            raise ValueError("Exterior radiation matrix does not match compiled component order.")
+        diagonal = replace(
+            item,
+            quantity="radiation_impedance",
+            target_id=RADIATOR_DOMAIN_ID,
+            axes=("radiator",),
+            values=matrix.diagonal().copy(),
+            metadata={"component_ids": ids, "source_quantity": item.quantity},
+        )
+        result = replace(result, quantities=tuple(diagonal if q is item else q for q in result.quantities))
     combined = next((item for item in result.quantities if item.id == "ui:exterior-pressure"), None)
     if combined is None:
         return result
@@ -515,4 +547,5 @@ __all__ = [
     "prepare_coupled_ui_solve",
     "prepare_system_solve",
     "supports_exterior_system_protocol",
+    "exterior_radiator_domain",
 ]

@@ -1027,8 +1027,17 @@ def test_components_tab_round_trips_multiple_moving_boundaries() -> None:
     assert "Volume_boundary" in restored.components_table.item(0, 2).text()
 
 
-def test_electrodynamic_component_collection_uses_voltage_port_and_preserves_auto_axis_mode() -> None:
-    dialog = _configured_fixture_dialog()
+@pytest.mark.parametrize("exterior", [False, True])
+def test_electrodynamic_component_collection_uses_voltage_port_and_preserves_auto_axis_mode(exterior) -> None:
+    if exterior:
+        _, bem = inspect_system_meshes(_fixture_mesh_entries())
+        tag = read_surface_physical_names(Path(bem.file))["Interface"]
+        seeded, _ = seed_exterior_system(
+            (bem,), (RadiatorConfig(name="Piston", mesh=bem.name, tag=tag, channel="main"),)
+        )
+        dialog = SystemConfigDialog((bem,), seeded, ("main",))
+    else:
+        dialog = _configured_fixture_dialog()
     (moving_boundary,) = dialog._moving_boundaries()
     dialog._component_drafts.clear()
     dialog._append_component_draft(
@@ -1071,13 +1080,25 @@ def test_electrodynamic_component_collection_uses_voltage_port_and_preserves_aut
     session = CoupledProductionBackend(bem_backend="cpu", persistent_worker=False).create_system_session(
         prepared.request
     )
-    assert [output.id for output in prepared.request.outputs] == [
-        "ui:exterior-pressure",
-        "mechanical:diaphragm-velocity",
-        "electrical:voice-coil-current",
-        "acoustic:interface-average-normal-velocity",
-        "acoustic:interface-radiated-pressure",
-    ]
+    if exterior:
+        assert system_solve_module.supports_exterior_system_protocol(
+            system, backend_id="beat_cpu", stitch_exterior_meshes=False
+        )
+        assert prepared.request.compiled_system.contract_version == 3
+        assert [output.quantity for output in prepared.request.outputs] == [
+            "exterior_pressure",
+            "radiation_impedance_matrix",
+            "diaphragm_velocity",
+            "voice_coil_current",
+        ]
+    else:
+        assert [output.id for output in prepared.request.outputs] == [
+            "ui:exterior-pressure",
+            "mechanical:diaphragm-velocity",
+            "electrical:voice-coil-current",
+            "acoustic:interface-average-normal-velocity",
+            "acoustic:interface-radiated-pressure",
+        ]
     assert "components:electrodynamic-transducers" in {domain.id for domain in prepared.result_domains}
     assert session.request.solver_options["transducer_reference_voltage_v"] == pytest.approx(2.83)
 
