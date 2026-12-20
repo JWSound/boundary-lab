@@ -305,7 +305,7 @@ def test_combined_vector_sampling_preserves_fem_and_exterior_phase(display):
 
 
 @pytest.mark.parametrize("display", [ObservationPlaneDisplay.FLOW_ARROWS, ObservationPlaneDisplay.PARTICLE_VELOCITY])
-@pytest.mark.parametrize("backend", ["beat_cpu", "beat_cuda", "beat_rocm"])
+@pytest.mark.parametrize("backend", ["beat_cpu", "beat_cuda", "beat_rocm", "beat_metal"])
 def test_exterior_vector_geometry_masks_enclosed_and_boundary_samples(display, backend):
     import pyvista as pv
 
@@ -373,7 +373,8 @@ def test_combined_arrows_render_and_animate_both_regions_without_resampling(comp
     viewer = pv.Plotter(off_screen=True)
     editor = SimpleNamespace(
         _field_results=SimpleNamespace(
-            interior=interior, exterior=SimpleNamespace(backend_id="beat_cpu", run_id="combined", density_kg_per_m3=1.2)
+            interior=interior,
+            exterior=SimpleNamespace(backend_id="beat_metal", run_id="combined", density_kg_per_m3=1.2),
         ),
         _field_generation=1,
         _field_cache={},

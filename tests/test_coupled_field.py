@@ -26,8 +26,11 @@ def _request(*, value: float = 1.0) -> BemFieldEvaluationRequest:
     )
 
 
-@pytest.mark.parametrize("capabilities", [None, {}, {"cpu": ["pressure"]}, {"cpu": "pressure_gradient_v1"}])
-@pytest.mark.parametrize("backend", ["beat_cpu", "beat_rocm"])
+@pytest.mark.parametrize(
+    "capabilities",
+    [None, {}, {"cpu": ["pressure"]}, {"cpu": "pressure_gradient_v1"}, {"cuda": ["pressure_gradient_v1"]}],
+)
+@pytest.mark.parametrize("backend", ["beat_cpu", "beat_rocm", "beat_metal"])
 def test_gradient_request_rejects_old_worker_before_submission(monkeypatch, capabilities, backend):
     import blab.solvers.coupled_field as field_module
 
