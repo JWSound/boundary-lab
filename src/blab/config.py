@@ -48,6 +48,37 @@ class RadiatorConfig:
     drive_group_name: str | None = None
 
 
+MAX_PEQ_BANDS = 32
+PEQ_RANGES = {"frequency_hz": (1, 100000), "q": (0.05, 100), "gain_db": (-30, 30)}
+
+
+@dataclass(frozen=True)
+class PEQBandConfig:
+    frequency_hz: float = 1000.0
+    q: float = 1.0
+    gain_db: float = 0.0
+    enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("PEQ enabled must be a boolean.")
+        for key, (low, high) in PEQ_RANGES.items():
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"PEQ {key} must be between {low} and {high}.")
+
+
+def parse_peq(raw: object) -> tuple[PEQBandConfig, ...]:
+    if not isinstance(raw, (list, tuple)) or len(raw) > MAX_PEQ_BANDS:
+        raise ValueError(f"PEQ must be an array of up to {MAX_PEQ_BANDS} bands.")
+    bands = []
+    for index, item in enumerate(raw, 1):
+        if not isinstance(item, dict) or item.keys() - {*PEQ_RANGES, "enabled"}:
+            raise ValueError(f"Invalid PEQ band {index}.")
+        bands.append(PEQBandConfig(**item))
+    return tuple(bands)
+
+
 @dataclass
 class ChannelConfig:
     name: str
@@ -57,6 +88,7 @@ class ChannelConfig:
     delay_ms: float = 0.0
     hpf: CrossoverConfig = field(default_factory=CrossoverConfig)
     lpf: CrossoverConfig = field(default_factory=CrossoverConfig)
+    peq: tuple[PEQBandConfig, ...] = ()
 
 
 @dataclass

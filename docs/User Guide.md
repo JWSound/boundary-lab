@@ -370,6 +370,25 @@ They are useful for multiway interference and crossover studies.
 - **Trim dB**, **Polarity**, and **Delay ms** apply complex channel weights.
 - **HPF/LPF Type** and **Frequency** define idealized analog crossover transfer
   functions.
+- **PEQ** opens the channel's parametric equalizer. The number on the button
+  counts enabled bands. Each column is an analog peaking filter. Enable a band
+  and set its center frequency (1–100,000 Hz), Q (0.05–100), and gain (±30 dB).
+  Higher Q narrows the affected frequency range.
+
+Drag an enabled band's dot horizontally for frequency and vertically for gain.
+Scroll up over a dot to increase Q or down to decrease it. Hold **Shift** for
+finer adjustments. Hover to highlight the band column. Click repeatedly to cycle
+through overlapping dots. The dashed curve shows the selected band alone.
+Each dot marks its own band settings, so it can sit away from the solid combined
+response. Click empty plot space to clear the selection.
+
+The preview shows the combined gain of enabled bands only. It updates as you
+edit, independently of the simulation frequency grid. The actual channel drive
+includes both PEQ magnitude and phase after normalization. Use **Add Band** to
+expand the bank up to 32 columns, **Remove Last** to drop the final column, or
+**Reset** to disable and reset all bands. **Cancel** discards the current edit.
+Choose **OK** to keep the bank in the channel row, then **Apply** in the
+channel window to update results.
 
 Applying channel changes resynthesizes existing basis results without running
 the acoustic solver again. The ordinary plots refresh immediately; balloon

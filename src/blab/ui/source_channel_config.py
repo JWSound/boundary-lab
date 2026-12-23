@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from PySide6.QtCore import QSettings
@@ -80,6 +80,7 @@ def channel_config_payload(channels: tuple[ChannelConfig, ...]) -> dict[str, dic
             "delay_ms": float(channel.delay_ms),
             "hpf": crossover_settings(channel.hpf),
             "lpf": crossover_settings(channel.lpf),
+            "peq": [asdict(band) for band in channel.peq],
         }
         for channel in channels
     }

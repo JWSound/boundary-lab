@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import signal
 
-from blab.config import DEFAULT_CHANNEL_VOLTAGE_V, ChannelConfig, CrossoverConfig
+from blab.config import DEFAULT_CHANNEL_VOLTAGE_V, ChannelConfig, CrossoverConfig, PEQBandConfig, parse_peq
 from blab.phasor import standard_to_solver_phasor
 
 REFERENCE_PRESSURE_PA = 20e-6
@@ -27,6 +27,7 @@ def channel_configs_from_payload(raw: object) -> tuple[ChannelConfig, ...]:
                 delay_ms=float(payload.get("delay_ms", 0.0)),
                 hpf=saved_crossover(payload.get("hpf"), crossover_type="highpass"),
                 lpf=saved_crossover(payload.get("lpf"), crossover_type="lowpass"),
+                peq=parse_peq(payload.get("peq", [])),
             )
         )
     return tuple(channels) or (ChannelConfig(name="main"),)
@@ -70,6 +71,20 @@ def butterworth_response(crossover_type: str, order: int, cutoff_hz: float, freq
     return complex(standard_to_solver_phasor(h[0]))
 
 
+def peq_response(bands: tuple[PEQBandConfig, ...], freq_hz: float | np.ndarray) -> complex | np.ndarray:
+    """Cascade analog peaking sections at one frequency or a vector of frequencies."""
+    response = np.ones_like(freq_hz, dtype=complex) if isinstance(freq_hz, np.ndarray) else 1.0 + 0j
+    for band in bands:
+        if not band.enabled or band.gain_db == 0:
+            continue
+        amplitude = 10 ** (band.gain_db / 40)
+        ratio = freq_hz / band.frequency_hz
+        real = 1 - ratio * ratio
+        damping = 1j * ratio / band.q
+        response *= (real + damping * amplitude) / (real + damping / amplitude)
+    return response
+
+
 def channel_drive(channel: ChannelConfig, freq_hz: float) -> complex:
     """Return channel DSP in the solver's ``exp(+i omega t)`` convention."""
 
@@ -80,7 +95,7 @@ def channel_drive(channel: ChannelConfig, freq_hz: float) -> complex:
     for crossover_config in (channel.hpf, channel.lpf):
         if crossover_config.type.lower() != "none":
             crossover *= crossover_response(crossover_config, freq_hz)
-    return complex(level * channel.polarity * delay * crossover)
+    return complex(level * channel.polarity * delay * crossover * peq_response(channel.peq, freq_hz))
 
 
 def channel_voltage_gain(channel: ChannelConfig) -> float:
