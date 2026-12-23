@@ -326,3 +326,4 @@ boundary_lab_bem_fem_lem_architecture.md
 .tmp-worker-tests/test_worker_can_restart_after_0/worker.py
 .tmp-worker-tests/test_worker_streams_opaque_req0/request.json
 .tmp-worker-tests/test_worker_streams_opaque_req0/worker.py
+geometry_providers/ath_optimizer/
