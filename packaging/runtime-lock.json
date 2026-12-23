@@ -9,7 +9,7 @@
     "url": "https://julialang-s3.julialang.org/bin/winnt/x64/1.12/julia-1.12.6-win64.zip",
     "sha256": "a63d991976e6893f508c512e3dc7bca1836c1a1f6ad1f3e4aedec159b6733e89"
   },
-  "beat_requirement": "beat-engine @ https://github.com/JWSound/BEAT_Engine/releases/download/v0.10.0/beat_engine-0.10.0-py3-none-any.whl#sha256=4d0ee9276b9aa37eb01273cb3f7288f13f78814cf3ef494900fa8cf841b59d94",
+  "beat_requirement": "beat-engine @ https://github.com/JWSound/BEAT_Engine/releases/download/v0.15.0/beat_engine-0.15.0-py3-none-any.whl#sha256=a5937ecc84daa40aa13b330aac6c594ce1fe14f9ee52df0901f0053b5ac549dd",
   "cuda_runtime": "13.3",
   "macos_arm64": {
     "python": {
