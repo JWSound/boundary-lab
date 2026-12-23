@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from blab.config import (
     MeshConfig,
     RadiatorConfig,
     SimulationConfig,
+    parse_peq,
 )
 from blab.phasor import LEGACY_PHASOR_CONVENTION, SOLVER_PHASOR_CONVENTION, convert_phasor
 from blab.solvers.base import FrequencyResult, FrequencySolveTimings, SolverDiagnostics
@@ -146,6 +147,7 @@ def channel_to_dict(channel: ChannelConfig) -> dict[str, Any]:
         "delay_ms": float(channel.delay_ms),
         "hpf": crossover_to_dict(channel.hpf),
         "lpf": crossover_to_dict(channel.lpf),
+        "peq": [asdict(band) for band in channel.peq],
     }
 
 
@@ -153,6 +155,7 @@ def channel_from_dict(raw: dict[str, Any]) -> ChannelConfig:
     return ChannelConfig(
         name=str(raw["name"]),
         voltage_v=float(raw.get("voltage_v", DEFAULT_CHANNEL_VOLTAGE_V)),
+        peq=parse_peq(raw.get("peq", [])),
         level_db=float(raw.get("level_db", 0.0)),
         polarity=int(raw.get("polarity", 1)),
         delay_ms=float(raw.get("delay_ms", 0.0)),

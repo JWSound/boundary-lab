@@ -36,6 +36,7 @@ from blab.project.model import ProjectPreferencesState
 from blab.solvers.registry import backend_label_to_id, normalize_backend_id
 from blab.ui.drag_drop import local_drop_paths
 from blab.ui.file_dialogs import FileDialogService
+from blab.ui.peq_dialog import PEQButton
 from blab.ui.server_preferences import ServerPreferences
 from blab.ui.settings import (
     FIELD_CACHE_SIZE_MAX_MB,
@@ -841,7 +842,7 @@ class ChannelConfigDialog(QDialog):
         self._channels = list(channels) or [ChannelConfig(name="main")]
         self._prescribed_velocity_channel_names = frozenset(prescribed_velocity_channel_names)
 
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             [
                 "Name",
@@ -853,12 +854,13 @@ class ChannelConfigDialog(QDialog):
                 "HPF Frequency",
                 "LPF Type",
                 "LPF Frequency",
+                "PEQ",
             ]
         )
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        for column in range(1, 9):
+        for column in range(1, self.table.columnCount()):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeToContents)
 
         self.name_items: list[QTableWidgetItem] = []
@@ -884,7 +886,7 @@ class ChannelConfigDialog(QDialog):
         button_row.addWidget(remove_button)
         self.normalization_check = QCheckBox("Impose Channel Normalization")
         self.normalization_check.setToolTip(
-            "Force a flat reference-axis magnitude for all channels before applying gain, delay, and crossover filters."
+            "Force a flat reference-axis magnitude before applying gain, delay, crossover filters, and PEQ."
         )
         self.normalization_check.setChecked(normalized_channel_correction)
         button_row.addWidget(self.normalization_check)
@@ -900,7 +902,7 @@ class ChannelConfigDialog(QDialog):
         layout.addWidget(self.table)
         layout.addLayout(button_row)
         if not self._embedded:
-            self.resize(1080, min(520, 160 + 34 * max(1, len(self._channels))))
+            self.resize(1170, min(520, 160 + 34 * max(1, len(self._channels))))
 
     def apply(self) -> bool:
         try:
@@ -973,9 +975,12 @@ class ChannelConfigDialog(QDialog):
         self.table.setCellWidget(row, 8, lpf_freq_spin)
         self.lpf_freq_widgets.append(lpf_freq_spin)
 
-        hpf_type_combo.currentTextChanged.connect(lambda _text, row=row: self._set_frequency_controls_enabled(row))
-        lpf_type_combo.currentTextChanged.connect(lambda _text, row=row: self._set_frequency_controls_enabled(row))
-        self._set_frequency_controls_enabled(row)
+        self.table.setCellWidget(row, 9, PEQButton(self.name_items[row], channel.peq))
+        for combo, spin in ((hpf_type_combo, hpf_freq_spin), (lpf_type_combo, lpf_freq_spin)):
+            spin.setEnabled(combo.currentData() is not None)
+            combo.currentTextChanged.connect(
+                lambda _text, combo=combo, spin=spin: spin.setEnabled(combo.currentData() is not None)
+            )
 
     def _add_channel(self) -> None:
         used = {item.text().strip() for item in self.name_items}
@@ -999,10 +1004,6 @@ class ChannelConfigDialog(QDialog):
             del self.hpf_freq_widgets[row]
             del self.lpf_type_widgets[row]
             del self.lpf_freq_widgets[row]
-
-    def _set_frequency_controls_enabled(self, row: int) -> None:
-        self.hpf_freq_widgets[row].setEnabled(self.hpf_type_widgets[row].currentData() is not None)
-        self.lpf_freq_widgets[row].setEnabled(self.lpf_type_widgets[row].currentData() is not None)
 
     def _crossover_config(self, row: int, *, highpass: bool) -> CrossoverConfig:
         type_widget = self.hpf_type_widgets[row] if highpass else self.lpf_type_widgets[row]
@@ -1039,6 +1040,7 @@ class ChannelConfigDialog(QDialog):
                     delay_ms=float(self.delay_widgets[row].value()),
                     hpf=self._crossover_config(row, highpass=True),
                     lpf=self._crossover_config(row, highpass=False),
+                    peq=self.table.cellWidget(row, 9).bands,
                 )
             )
         return tuple(channels)
