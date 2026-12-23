@@ -23,7 +23,7 @@ from blab.phasor import SOLVER_PHASOR_CONVENTION
 from blab.remote_contract import MAX_BUNDLE_BYTES, REMOTE_BACKENDS, REMOTE_VERSION, stage_remote_job
 from blab.server_capabilities import BackendDiscovery
 from blab.solvers.beat_engine_runtime import shutdown_beat_engine_workers
-from blab.solvers.coupled_backend import PhysicalSystemProductionBackend
+from blab.solvers.coupled_backend import PhysicalSystemProductionBackend, validate_backend_capabilities
 from blab.solvers.engine_contract import SYSTEM_RESULT_VERSION, SYSTEM_SOLVE_REQUEST_VERSION
 from blab.system_contract import system_frequency_result_to_dict
 
@@ -95,6 +95,12 @@ class SolveService:
             if records.get(key, {}).get("state") == "checking":
                 raise ValueError("Server is still starting. Try again shortly.")
             if records.get(key, {}).get("available"):
+                try:
+                    validate_backend_capabilities(request, key.removeprefix("beat_"))
+                except ValueError:
+                    if self.backend_policy != "auto":
+                        raise
+                    continue  # e.g. porous regions on ROCm/Metal: try the next accelerator, then CPU.
                 return key
         raise ValueError("The server cannot run this model with its configured solver. Contact the server operator.")
 
