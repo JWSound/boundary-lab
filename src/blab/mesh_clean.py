@@ -599,6 +599,56 @@ def _choose_stitch_loop_pairs(
     return stitched_pairs
 
 
+def _matching_seam_vertices(points: np.ndarray, a: _StitchPath, b: _StitchPath, stitch_tol: float) -> np.ndarray | None:
+    """Return B's vertex IDs in A's order only for unambiguous, corresponding paths."""
+    if a.closed != b.closed or len(a.vertices) != len(b.vertices):
+        return None
+
+    from scipy.spatial import cKDTree
+
+    pa, pb = points[a.vertices], points[b.vertices]
+    distances, indices = cKDTree(pb).query(pa, k=2)
+    if np.any(distances[:, 0] > stitch_tol) or np.any(distances[:, 0] >= distances[:, 1]):
+        return None
+    order = indices[:, 0]
+    reverse_distances, reverse = cKDTree(pa).query(pb, k=2)
+    if np.any(reverse_distances[:, 0] >= reverse_distances[:, 1]):
+        return None
+    if not np.array_equal(reverse[order, 0], np.arange(len(order))):
+        return None
+
+    # Closed loops may start anywhere. Open paths must also match endpoints.
+    steps = np.diff(order)
+    if a.closed:
+        steps %= len(order)
+    if not (np.all(steps == 1) or np.all(steps == (len(order) - 1 if a.closed else -1))):
+        return None
+    return np.asarray(b.vertices)[order]
+
+
+def _can_move_seam(
+    points: np.ndarray, triangles: np.ndarray, ids: np.ndarray, midpoints: np.ndarray, area_tol: float
+) -> bool:
+    """Check the incident faces before moving either side of a paired seam."""
+    lookup = np.full(len(points), -1, dtype=np.int64)
+    lookup[ids] = np.arange(len(midpoints))
+    indices = lookup[triangles]
+    affected = np.any(indices >= 0, axis=1)
+    before = points[triangles[affected]]
+    after = before.copy()
+    targets = indices[affected]
+    mask = targets >= 0
+    after[mask] = midpoints[targets[mask]]
+
+    def normals(faces: np.ndarray) -> np.ndarray:
+        return np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0])
+
+    moved = normals(after)
+    return bool(
+        np.all(np.linalg.norm(moved, axis=1) > 2 * area_tol) and np.all(np.sum(normals(before) * moved, axis=1) > 0)
+    )
+
+
 def _seam_points_from_paths(
     points: np.ndarray,
     reference_path: Sequence[int],
@@ -1033,6 +1083,21 @@ def stitch_meshes(
     split_triangles = 0
 
     for path_a, path_b in stitch_loop_pairs:
+        # Projecting two slightly different samplings of the same vertices onto
+        # each other's edges can introduce two competing splits per vertex.
+        matched = _matching_seam_vertices(points_with_seam, path_a, path_b, stitch_tol)
+        if matched is not None:
+            ids = path_a.vertices
+            midpoints = (points_with_seam[ids] + points_with_seam[matched]) * 0.5
+            if not _can_move_seam(points_with_seam, triangles_split, np.vstack((ids, matched)), midpoints, area_tol):
+                raise ValueError("Stitching corresponding vertices would collapse or invert a triangle.")
+            points_with_seam[ids] = midpoints
+            remap = np.arange(len(points_with_seam))
+            remap[matched] = ids
+            triangles_split = remap[triangles_split]
+            seam_vertex_count += len(ids)
+            continue
+
         seam_points = _seam_points_from_paths(
             points_with_seam,
             path_a.vertices,
